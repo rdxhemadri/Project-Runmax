@@ -1,0 +1,14 @@
+[package]
+name = "runmax-jni"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "JNI bridge exposing the Runmax engine to Android with a single string command surface."
+
+[lib]
+name = "runmax"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+runmax-engine = { path = "../runmax-engine", default-features = false }
+jni = { version = "0.21", default-features = false }

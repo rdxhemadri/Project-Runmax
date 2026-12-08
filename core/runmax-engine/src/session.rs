@@ -1,0 +1,867 @@
+//! Session orchestration: one object that owns the whole live run.
+//!
+//! The Android layer deliberately knows nothing about pacing, zones or cues. It
+//! feeds raw samples in (location, heart rate, step count, clock) and renders
+//! the strings that come back. That keeps the platform shell tiny, makes the
+//! behaviour testable on a laptop, and means the same engine can drive a watch
+//! or a desktop build later.
+//!
+//! Wire protocol (used by the JNI bridge, `key:value` fields, `|` separated):
+//!
+//! ```text
+//! cmd: start maxhr:190 resthr:52 pace:300 weight:70 sex:m preset:nor5 mode:pace zone:3
+//!      goal:10000 verbosity:2 imperial:0 cadence:168
+//! cmd: fix lat:51.5 lon:-0.12 alt:30 speed:3.1 acc:6 baro:30.5 t:1700000000000
+//! cmd: hr bpm:152
+//! cmd: steps count:120 t:1700000000000
+//! cmd: tick t:1700000000000
+//! cmd: pause | resume | stop | status
+//! ```
+//!
+//! Responses are newline separated records:
+//! `cue|kind|sound|text`, `hud|key=value;key=value`, `summary|...`, `ok`, `err|...`.
+
+use crate::coach::{Coach, CoachConfig, CoachInput, Cue, Sound, TargetMode, Verbosity};
+use crate::filter::{FilterConfig, RawFix, TrackFilter};
+use crate::load::{relative_effort, Sex};
+use crate::pace::{GapModel, GradeEstimator, PaceSmoother, PaceTarget};
+use crate::record::{Activity, Sample, Summary};
+use crate::units;
+use crate::workout::{PlayerEvent, StepTarget, Workout, WorkoutPlayer};
+use crate::zones::{ZonePreset, ZoneTime, Zones};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Athlete {
+    pub max_hr: f64,
+    pub rest_hr: f64,
+    /// Threshold pace (LT2 / ~1 h race pace), seconds per km.
+    pub threshold_pace_s: f64,
+    pub weight_kg: f64,
+    pub sex: Sex,
+    pub imperial: bool,
+    pub cadence_target_spm: f64,
+}
+
+impl Default for Athlete {
+    fn default() -> Self {
+        Self {
+            max_hr: 190.0,
+            rest_hr: 52.0,
+            threshold_pace_s: 300.0,
+            weight_kg: 70.0,
+            sex: Sex::Male,
+            imperial: false,
+            cadence_target_spm: 168.0,
+        }
+    }
+}
+
+/// The flat snapshot the HUD renders.
+#[derive(Clone, Debug, Default)]
+pub struct Hud {
+    pub running: bool,
+    pub paused: bool,
+    pub elapsed_s: f64,
+    pub moving_s: f64,
+    pub distance_m: f64,
+    pub pace_s_per_km: f64,
+    pub avg_pace_s_per_km: f64,
+    pub gap_s_per_km: f64,
+    pub hr_bpm: f64,
+    pub hr_zone: u8,
+    pub pace_zone: u8,
+    pub cadence_spm: f64,
+    pub grade: f64,
+    pub target_pace_s: f64,
+    /// Positive = slower than target.
+    pub delta_s: f64,
+    pub coach_text: String,
+    pub step_label: String,
+    pub step_remaining_s: f64,
+    pub workout_name: String,
+}
+
+#[derive(Debug)]
+pub struct Session {
+    athlete: Athlete,
+    filter: TrackFilter,
+    smoother: PaceSmoother,
+    grade: GradeEstimator,
+    coach: Coach,
+    workout: Option<WorkoutPlayer>,
+    hr_zones: Zones,
+    pace_zones: Zones,
+    zone_time: ZoneTime,
+    activity: Activity,
+    running: bool,
+    paused: bool,
+    start_ms: i64,
+    last_tick_ms: i64,
+    last_hr: f64,
+    last_cadence: f64,
+    last_steps: Option<(u64, i64)>,
+    cadence_window: [(u64, i64); 6],
+    cadence_head: usize,
+    cadence_len: usize,
+    pending_cues: Vec<Cue>,
+    last_coach_text: String,
+    target_override: Option<PaceTarget>,
+    total_ascent_m: f64,
+    last_alt: f64,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new(Athlete::default())
+    }
+}
+
+impl Session {
+    pub fn new(athlete: Athlete) -> Self {
+        let hr_zones = Zones::norwegian_hr(athlete.max_hr);
+        let pace_zones = Zones::pace6(athlete.threshold_pace_s);
+        let mut coach_cfg = CoachConfig::default();
+        coach_cfg.hr_zones = hr_zones;
+        coach_cfg.target = PaceTarget::new(athlete.threshold_pace_s + 60.0, 10.0);
+        coach_cfg.cadence_drop_fraction = 0.08;
+        Self {
+            athlete,
+            filter: TrackFilter::new(FilterConfig::default()),
+            smoother: PaceSmoother::new(12.0, 1.0),
+            grade: GradeEstimator::new(200.0),
+            coach: Coach::new(coach_cfg),
+            workout: None,
+            hr_zones,
+            pace_zones,
+            zone_time: ZoneTime::default(),
+            activity: Activity {
+                name: "Runmax run".into(),
+                sport: "Run".into(),
+                ..Default::default()
+            },
+            running: false,
+            paused: false,
+            start_ms: 0,
+            last_tick_ms: 0,
+            last_hr: f64::NAN,
+            last_cadence: f64::NAN,
+            last_steps: None,
+            cadence_window: [(0, 0); 6],
+            cadence_head: 0,
+            cadence_len: 0,
+            pending_cues: Vec::new(),
+            last_coach_text: String::new(),
+            target_override: None,
+            total_ascent_m: 0.0,
+            last_alt: f64::NAN,
+        }
+    }
+
+    pub fn athlete(&self) -> &Athlete {
+        &self.athlete
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn activity(&self) -> &Activity {
+        &self.activity
+    }
+
+    pub fn start(&mut self, t_ms: i64) {
+        self.running = true;
+        self.paused = false;
+        self.start_ms = t_ms;
+        self.last_tick_ms = t_ms;
+        self.pending_cues.push(Cue::new(
+            crate::coach::CueKind::Start,
+            "Recording started.",
+            Sound::Speech,
+        ));
+    }
+
+    pub fn pause(&mut self) {
+        if self.running {
+            self.paused = true;
+            self.filter.set_user_paused(true);
+            self.pending_cues
+                .push(Cue::new(crate::coach::CueKind::Countdown, "Paused.", Sound::Beep));
+        }
+    }
+
+    pub fn resume(&mut self) {
+        if self.running {
+            self.paused = false;
+            self.filter.set_user_paused(false);
+            self.pending_cues
+                .push(Cue::new(crate::coach::CueKind::Start, "Resumed.", Sound::Beep));
+        }
+    }
+
+    pub fn set_workout(&mut self, w: Workout) {
+        if let Some(first) = w.get(0) {
+            if let StepTarget::Pace(p) = first.target {
+                self.coach.set_target(p);
+            }
+        }
+        self.workout = Some(WorkoutPlayer::new(w));
+    }
+
+    pub fn set_grade_adjust(&mut self, on: bool) {
+        let mut cfg = self.coach.config().clone();
+        cfg.hill_assist = on;
+        self.coach = Coach::new(cfg);
+    }
+
+    pub fn set_target_mode(&mut self, mode: TargetMode) {
+        self.coach.set_target_mode(mode);
+    }
+
+    pub fn set_target_pace(&mut self, pace_s: f64) {
+        let tol = (pace_s * 0.03).clamp(4.0, 15.0);
+        let t = PaceTarget::new(pace_s, tol);
+        self.target_override = Some(t);
+        self.coach.set_target(t);
+    }
+
+    pub fn set_goal(&mut self, distance_m: f64, pace_s: f64) {
+        self.coach.set_goal(distance_m, pace_s);
+    }
+
+    pub fn set_verbosity(&mut self, v: Verbosity) {
+        let mut cfg = self.coach.config().clone();
+        cfg.verbosity = v;
+        let goal = cfg.goal_distance_m;
+        let goal_pace = cfg.goal_pace_s_per_km;
+        let mode = cfg.target_mode;
+        let target = cfg.target;
+        self.coach = Coach::new(cfg);
+        self.coach.set_goal(goal, goal_pace);
+        self.coach.set_target_mode(mode);
+        self.coach.set_target(target);
+    }
+
+    /// Feed a location sample. Returns the cues produced by this fix.
+    pub fn on_fix(&mut self, f: RawFix) -> Vec<Cue> {
+        let mut cues = Vec::new();
+        if !self.running || self.paused {
+            return cues;
+        }
+        let Some(clean) = self.filter.push(f) else {
+            return cues;
+        };
+        if clean.accepted {
+            let dt = ((clean.t_ms - self.last_tick_ms) as f64 / 1000.0).clamp(0.0, 5.0);
+            let speed = self.smoother.update(clean.speed_mps);
+            let dist = self.filter.total_distance_m();
+            let grade = self.grade.push(dist, clean.alt_m);
+            if clean.alt_m.is_finite() {
+                if self.last_alt.is_finite() && clean.alt_m > self.last_alt {
+                    self.total_ascent_m += clean.alt_m - self.last_alt;
+                }
+                self.last_alt = clean.alt_m;
+            }
+
+            self.activity.push(Sample {
+                t_ms: clean.t_ms,
+                lat: clean.lat,
+                lon: clean.lon,
+                alt_m: clean.alt_m,
+                speed_mps: speed,
+                hr_bpm: self.last_hr,
+                cadence_spm: self.last_cadence,
+                dist_m: dist,
+                grade,
+            });
+
+            // Workout player first: its step cues outrank coach cues.
+            if let Some(player) = self.workout.as_mut() {
+                let (events, step_cues) = player.advance(dt, clean.dist_m);
+                cues.extend(step_cues);
+                for e in events {
+                    if let PlayerEvent::StepStarted { .. } = e {
+                        match player.current_target() {
+                            StepTarget::Pace(p) => self.coach.set_target(p),
+                            StepTarget::Free => {}
+                            _ => {}
+                        }
+                    }
+                }
+            }
+
+            let input = CoachInput {
+                elapsed_s: (clean.t_ms - self.start_ms) as f64 / 1000.0,
+                distance_m: dist,
+                pace_s_per_km: units::mps_to_sec_per_km(speed),
+                hr_bpm: self.last_hr,
+                grade,
+                cadence_spm: self.last_cadence,
+                speed_mps: speed,
+            };
+            if let Some(cue) = self.coach.tick(&input, dt) {
+                cues.push(cue);
+            }
+            self.last_tick_ms = clean.t_ms;
+
+            // Time in zone, from HR when available, else pace.
+            if self.last_hr.is_finite() {
+                self.zone_time.add(self.hr_zones.zone_of(self.last_hr), dt);
+            } else {
+                self.zone_time
+                    .add(self.pace_zones.zone_of(input.pace_s_per_km), dt);
+            }
+        }
+        self.remember(&cues);
+        cues
+    }
+
+    /// View-only tick when GPS is not delivering (tunnel, treadmill, indoor).
+    pub fn on_tick(&mut self, t_ms: i64) -> Vec<Cue> {
+        let mut cues = Vec::new();
+        if !self.running || self.paused {
+            return cues;
+        }
+        let dt = ((t_ms - self.last_tick_ms) as f64 / 1000.0).clamp(0.0, 5.0);
+        if dt < 0.9 {
+            return cues;
+        }
+        self.last_tick_ms = t_ms;
+        let speed = self.smoother.speed_mps();
+        let input = CoachInput {
+            elapsed_s: (t_ms - self.start_ms) as f64 / 1000.0,
+            distance_m: self.filter.total_distance_m(),
+            pace_s_per_km: units::mps_to_sec_per_km(speed),
+            hr_bpm: self.last_hr,
+            grade: self.grade.current(),
+            cadence_spm: self.last_cadence,
+            speed_mps: speed,
+        };
+        if let Some(cue) = self.coach.tick(&input, dt) {
+            cues.push(cue);
+        }
+        if self.last_hr.is_finite() {
+            self.zone_time.add(self.hr_zones.zone_of(self.last_hr), dt);
+        }
+        self.remember(&cues);
+        cues
+    }
+
+    pub fn on_hr(&mut self, bpm: f64) {
+        if bpm.is_finite() && bpm > 25.0 && bpm < 240.0 {
+            // Light IIR: chest straps glitch on the first few beats.
+            self.last_hr = if self.last_hr.is_finite() {
+                self.last_hr + 0.4 * (bpm - self.last_hr)
+            } else {
+                bpm
+            };
+        }
+    }
+
+    /// Android step counter -> cadence, steps per minute over the last minute.
+    pub fn on_steps(&mut self, total: u64, t_ms: i64) {
+        self.cadence_window[self.cadence_head] = (total, t_ms);
+        self.cadence_head = (self.cadence_head + 1) % self.cadence_window.len();
+        if self.cadence_len < self.cadence_window.len() {
+            self.cadence_len += 1;
+        }
+        if self.cadence_len >= 2 {
+            let idx_old = (self.cadence_head + self.cadence_window.len() - self.cadence_len)
+                % self.cadence_window.len();
+            let (steps_old, t_old) = self.cadence_window[idx_old];
+            let dt = (t_ms - t_old) as f64 / 1000.0;
+            if dt > 4.0 {
+                let steps = total.saturating_sub(steps_old) as f64;
+                let spm = steps / dt * 60.0;
+                if spm.is_finite() && spm > 20.0 && spm < 260.0 {
+                    self.last_cadence = if self.last_cadence.is_finite() {
+                        self.last_cadence + 0.5 * (spm - self.last_cadence)
+                    } else {
+                        spm
+                    };
+                }
+            }
+        }
+        self.last_steps = Some((total, t_ms));
+    }
+
+    fn remember(&mut self, cues: &[Cue]) {
+        if let Some(c) = cues.last() {
+            self.last_coach_text = c.text.clone();
+        }
+        self.pending_cues.extend_from_slice(cues);
+    }
+
+    /// Cues accumulated since the last call.
+    pub fn take_cues(&mut self) -> Vec<Cue> {
+        std::mem::take(&mut self.pending_cues)
+    }
+
+    pub fn hud(&self) -> Hud {
+        let speed = self.smoother.speed_mps();
+        let pace = units::mps_to_sec_per_km(speed);
+        let dist = self.filter.total_distance_m();
+        let moving_s = self.filter.moving_ms() as f64 / 1000.0;
+        let avg_pace = if dist > 5.0 { moving_s / (dist / 1000.0) } else { 0.0 };
+        let grade = self.grade.current();
+        let target = self
+            .coach
+            .effective_target_pace(grade);
+        let target = if target.is_finite() {
+            target
+        } else {
+            self.target_override.map(|t| t.pace_s_per_km).unwrap_or(f64::NAN)
+        };
+        let delta = if target.is_finite() && pace.is_finite() {
+            pace - target
+        } else {
+            f64::NAN
+        };
+        let (step_label, step_remaining, workout_name) = match &self.workout {
+            Some(p) => (
+                p.current().map(|s| s.label.to_string()).unwrap_or_default(),
+                p.remaining_s(avg_pace.max(1.0)),
+                p.workout().name.to_string(),
+            ),
+            None => (String::new(), f64::INFINITY, String::new()),
+        };
+        Hud {
+            running: self.running,
+            paused: self.paused,
+            elapsed_s: if self.running {
+                (self.last_tick_ms - self.start_ms) as f64 / 1000.0
+            } else {
+                0.0
+            },
+            moving_s,
+            distance_m: dist,
+            pace_s_per_km: pace,
+            avg_pace_s_per_km: avg_pace,
+            gap_s_per_km: if pace.is_finite() {
+                crate::pace::grade_adjusted_pace(pace, grade, GapModel::Effort)
+            } else {
+                pace
+            },
+            hr_bpm: self.last_hr,
+            hr_zone: if self.last_hr.is_finite() {
+                self.hr_zones.zone_of(self.last_hr)
+            } else {
+                0
+            },
+            pace_zone: self.pace_zones.zone_of(pace),
+            cadence_spm: self.last_cadence,
+            grade,
+            target_pace_s: target,
+            delta_s: delta,
+            coach_text: self.last_coach_text.clone(),
+            step_label,
+            step_remaining_s: step_remaining,
+            workout_name,
+        }
+    }
+
+    /// Display lines for the record screen, composed in Rust so the UI shell has
+    /// no formatting logic at all.
+    pub fn hud_lines(&self) -> Vec<(String, String)> {
+        let h = self.hud();
+        let imperial = self.athlete.imperial;
+        let pace_of = |p: f64| {
+            units::fmt_pace(if imperial {
+                units::sec_per_km_to_sec_per_mile(p)
+            } else {
+                p
+            })
+        };
+        let mut v = Vec::with_capacity(10);
+        v.push(("TIME".into(), units::fmt_clock(h.elapsed_s)));
+        v.push(("DIST".into(), units::fmt_distance(h.distance_m, imperial)));
+        v.push(("PACE".into(), pace_of(h.pace_s_per_km)));
+        v.push(("AVG".into(), pace_of(h.avg_pace_s_per_km)));
+        if h.target_pace_s.is_finite() {
+            let sign = if h.delta_s > 0.0 { "-" } else { "+" };
+            v.push((
+                "TARGET".into(),
+                format!("{} ({}{})", pace_of(h.target_pace_s), sign, h.delta_s.abs().round() as i64),
+            ));
+        }
+        if h.hr_bpm.is_finite() {
+            v.push((
+                "HR".into(),
+                format!("{:.0} Z{}", h.hr_bpm, h.hr_zone),
+            ));
+        }
+        if h.cadence_spm.is_finite() {
+            v.push(("CAD".into(), format!("{:.0}", h.cadence_spm)));
+        }
+        v.push(("GAP".into(), pace_of(h.gap_s_per_km)));
+        v.push(("GRADE".into(), format!("{:+.1}%", h.grade * 100.0)));
+        v
+    }
+
+    pub fn finish(&mut self) -> Summary {
+        self.running = false;
+        self.activity.finalise(self.athlete.weight_kg, self.athlete.max_hr);
+        self.activity.summary
+    }
+
+    pub fn summary(&self) -> Summary {
+        let mut a = self.activity.clone();
+        a.finalise(self.athlete.weight_kg, self.athlete.max_hr);
+        a.summary
+    }
+
+    pub fn zone_time(&self) -> ZoneTime {
+        self.zone_time
+    }
+
+    pub fn relative_effort(&self) -> f64 {
+        relative_effort(&self.zone_time)
+    }
+
+    pub fn to_gpx(&self, start_iso: &str) -> String {
+        self.activity.to_gpx(start_iso)
+    }
+
+    pub fn to_csv(&self) -> String {
+        self.activity.to_csv()
+    }
+
+    pub fn zones(&self) -> (Zones, Zones) {
+        (self.hr_zones, self.pace_zones)
+    }
+}
+
+/// Serialise cues for the JNI bridge.
+pub fn encode_cues(cues: &[Cue]) -> String {
+    let mut out = String::new();
+    for c in cues {
+        out.push_str("cue|");
+        out.push_str(match c.sound {
+            Sound::Speech => "speech|",
+            Sound::BeepThenSpeech => "beep|",
+            Sound::Beep => "tone|",
+        });
+        out.push_str(&format!("{}|", c.kind.priority()));
+        out.push_str(&c.text.replace('|', " "));
+        out.push('\n');
+    }
+    out
+}
+
+impl Session {
+    /// Command interface used by the Android JNI wrapper.
+    ///
+    /// Kept as strings on purpose: one JNI entry point instead of thirty, which
+    /// is the single most effective way to keep a Rust Android app small and
+    /// avoid marshalling bugs.
+    pub fn command(&mut self, line: &str) -> String {
+        let mut out = String::new();
+        for cmd in line.split(';') {
+            let cmd = cmd.trim();
+            if cmd.is_empty() {
+                continue;
+            }
+            let mut it = cmd.split_whitespace();
+            let verb = it.next().unwrap_or("");
+            let mut kv = std::collections::BTreeMap::new();
+            let mut positional = Vec::new();
+            for token in it {
+                if let Some((k, v)) = token.split_once(':') {
+                    kv.insert(k, v);
+                } else if let Some((k, v)) = token.split_once('=') {
+                    kv.insert(k, v);
+                } else {
+                    positional.push(token);
+                }
+            }
+            let f = |k: &str| -> Option<f64> { kv.get(k).and_then(|v| v.parse().ok()) };
+            let i = |k: &str| -> Option<i64> { kv.get(k).and_then(|v| v.parse().ok()) };
+
+            match verb {
+                "config" => {
+                    if let Some(v) = f("maxhr") {
+                        self.athlete.max_hr = v;
+                    }
+                    if let Some(v) = f("resthr") {
+                        self.athlete.rest_hr = v;
+                    }
+                    if let Some(v) = f("pace") {
+                        self.athlete.threshold_pace_s = v;
+                    }
+                    if let Some(v) = f("weight") {
+                        self.athlete.weight_kg = v;
+                    }
+                    if let Some(v) = kv.get("sex") {
+                        self.athlete.sex = if *v == "f" { Sex::Female } else { Sex::Male };
+                    }
+                    if let Some(v) = kv.get("imperial") {
+                        self.athlete.imperial = *v == "1" || *v == "true";
+                    }
+                    if let Some(v) = f("cadence") {
+                        self.athlete.cadence_target_spm = v;
+                    }
+                    self.hr_zones = match kv.get("preset").copied() {
+                        Some("hr7") => Zones::seven_hr(self.athlete.max_hr),
+                        Some("lthr") => {
+                            Zones::lthr5(self.athlete.max_hr * 0.89)
+                        }
+                        _ => Zones::norwegian_hr(self.athlete.max_hr),
+                    };
+                    self.pace_zones = Zones::pace6(self.athlete.threshold_pace_s);
+                    let mut cfg = self.coach.config().clone();
+                    cfg.hr_zones = self.hr_zones;
+                    cfg.cadence_drop_fraction = 0.08;
+                    self.coach = Coach::new(cfg);
+                    out.push_str("ok\n");
+                }
+                "start" => {
+                    self.start(i("t").unwrap_or(0));
+                    if let Some(v) = f("goal") {
+                        let gp = f("goalpace").unwrap_or(self.athlete.threshold_pace_s);
+                        self.set_goal(v, gp);
+                    }
+                    if let Some(v) = f("target") {
+                        self.set_target_pace(v);
+                    }
+                    if let Some(v) = kv.get("mode") {
+                        let mode = match *v {
+                            "hr" => TargetMode::HeartRate(f("zone").unwrap_or(2.0) as u8),
+                            "free" => TargetMode::Free,
+                            _ => TargetMode::Pace,
+                        };
+                        self.set_target_mode(mode);
+                    }
+                    if let Some(v) = f("verbosity") {
+                        self.set_verbosity(match v as u8 {
+                            0 => Verbosity::Minimal,
+                            1 => Verbosity::Standard,
+                            2 => Verbosity::Coach,
+                            _ => Verbosity::Chatty,
+                        });
+                    }
+                    if let Some(w) = kv.get("workout") {
+                        let w = crate::workout::template(w, self.athlete.threshold_pace_s);
+                        self.set_workout(w);
+                    }
+                    out.push_str("ok\n");
+                }
+                "fix" => {
+                    let mut rf = RawFix::new(
+                        i("t").unwrap_or(0),
+                        f("lat").unwrap_or(0.0),
+                        f("lon").unwrap_or(0.0),
+                    );
+                    rf.alt_m = f("alt").unwrap_or(f64::NAN);
+                    rf.speed_mps = f("speed").unwrap_or(f64::NAN);
+                    rf.accuracy_m = f("acc").unwrap_or(8.0);
+                    rf.baro_alt_m = f("baro").unwrap_or(f64::NAN);
+                    let cues = self.on_fix(rf);
+                    out.push_str(&encode_cues(&cues));
+                    out.push_str(&format!("{}\n", self.hud_protocol()));
+                }
+                "hr" => {
+                    self.on_hr(f("bpm").unwrap_or(f64::NAN));
+                    out.push_str("ok\n");
+                }
+                "steps" => {
+                    self.on_steps(i("count").unwrap_or(0) as u64, i("t").unwrap_or(0));
+                    out.push_str("ok\n");
+                }
+                "tick" => {
+                    let cues = self.on_tick(i("t").unwrap_or(0));
+                    out.push_str(&encode_cues(&cues));
+                    out.push_str(&format!("{}\n", self.hud_protocol()));
+                }
+                "pause" => {
+                    self.pause();
+                    out.push_str(&encode_cues(&self.take_cues()));
+                }
+                "resume" => {
+                    self.resume();
+                    out.push_str(&encode_cues(&self.take_cues()));
+                }
+                "stop" => {
+                    let s = self.finish();
+                    out.push_str(&format!(
+                        "summary|dist={:.0};time={:.0};pace={:.0};hr={:.0};elev={:.0};cal={:.0};effort={:.0}\n",
+                        s.distance_m,
+                        s.moving_s,
+                        s.avg_pace_s_per_km,
+                        s.avg_hr,
+                        s.elevation_gain_m,
+                        s.calories,
+                        self.relative_effort()
+                    ));
+                }
+                "status" => {
+                    out.push_str(&format!("{}\n", self.hud_protocol()));
+                    out.push_str(&format!("zones|{}\n", zone_csv(&self.hr_zones)));
+                }
+                "set" => {
+                    if let Some(v) = f("target") {
+                        self.set_target_pace(v);
+                    }
+                    if let Some(v) = f("grade") {
+                        self.set_grade_adjust(v > 0.5);
+                    }
+                    if let Some(v) = f("verbosity") {
+                        self.set_verbosity(match v as u8 {
+                            0 => Verbosity::Minimal,
+                            1 => Verbosity::Standard,
+                            2 => Verbosity::Coach,
+                            _ => Verbosity::Chatty,
+                        });
+                    }
+                    out.push_str("ok\n");
+                }
+                "gpx" => {
+                    let iso = positional.first().copied().unwrap_or("1970-01-01T00:00:00Z");
+                    out.push_str(&self.to_gpx(iso).replace('\n', "\\n"));
+                    out.push('\n');
+                }
+                "csv" => {
+                    out.push_str(&self.to_csv().replace('\n', "\\n"));
+                    out.push('\n');
+                }
+                _ => {
+                    out.push_str("err|unknown command\n");
+                }
+            }
+        }
+        out
+    }
+
+    fn hud_protocol(&self) -> String {
+        let h = self.hud();
+        let mut s = String::from("hud|");
+        s.push_str(&format!("running={};", h.running as u8));
+        s.push_str(&format!("paused={};", h.paused as u8));
+        s.push_str(&format!("elapsed={:.0};", h.elapsed_s));
+        s.push_str(&format!("moving={:.0};", h.moving_s));
+        s.push_str(&format!("dist={:.1};", h.distance_m));
+        s.push_str(&format!("pace={:.0};", finite_or_zero(h.pace_s_per_km)));
+        s.push_str(&format!("avg={:.0};", finite_or_zero(h.avg_pace_s_per_km)));
+        s.push_str(&format!("gap={:.0};", finite_or_zero(h.gap_s_per_km)));
+        s.push_str(&format!("hr={:.0};", finite_or_zero(h.hr_bpm)));
+        s.push_str(&format!("hrzone={};", h.hr_zone));
+        s.push_str(&format!("cad={:.0};", finite_or_zero(h.cadence_spm)));
+        s.push_str(&format!("grade={:.3};", h.grade));
+        s.push_str(&format!("target={:.0};", finite_or_zero(h.target_pace_s)));
+        s.push_str(&format!("delta={:.0};", finite_or_zero(h.delta_s)));
+        s.push_str(&format!("step={};", h.step_label));
+        s.push_str(&format!("coach={}", h.coach_text.replace(';', " ")));
+        s
+    }
+}
+
+fn finite_or_zero(v: f64) -> f64 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
+
+fn zone_csv(z: &Zones) -> String {
+    let mut s = String::new();
+    for zone in z.zones() {
+        s.push_str(&format!(
+            "{}:{:.0}-{:.0};",
+            zone.index, zone.low, zone.high
+        ));
+    }
+    s
+}
+
+/// Preset helper for the settings screen.
+pub fn preset_zone_summary(preset: ZonePreset, max_hr: f64, threshold_pace: f64) -> String {
+    let z = match preset {
+        ZonePreset::Norwegian5 => Zones::norwegian_hr(max_hr),
+        ZonePreset::SevenHr => Zones::seven_hr(max_hr),
+        ZonePreset::Lthr5 => Zones::lthr5(max_hr * 0.89),
+        ZonePreset::Pace6 => Zones::pace6(threshold_pace),
+        ZonePreset::Custom => Zones::norwegian_hr(max_hr),
+    };
+    zone_csv(&z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fix(t: i64, lat: f64, spd: f64) -> RawFix {
+        let mut f = RawFix::new(t, lat, 0.0);
+        f.speed_mps = spd;
+        f.accuracy_m = 6.0;
+        f.alt_m = 20.0 + (lat - 51.0) * 1000.0;
+        f
+    }
+
+    #[test]
+    fn session_records_distance_and_time() {
+        let mut s = Session::new(Athlete::default());
+        s.start(0);
+        s.set_target_pace(300.0);
+        let mut lat = 51.0;
+        for i in 1..=120 {
+            lat += 0.00009;
+            s.on_fix(fix(i * 1000, lat, 3.0));
+        }
+        let h = s.hud();
+        assert!(h.distance_m > 80.0, "{}", h.distance_m);
+        assert!(h.elapsed_s > 100.0);
+        assert!(h.pace_s_per_km.is_finite());
+    }
+
+    #[test]
+    fn hud_lines_are_rust_formatted() {
+        let mut s = Session::new(Athlete::default());
+        s.start(0);
+        s.on_fix(fix(1000, 51.0, 3.0));
+        let lines = s.hud_lines();
+        assert!(lines.iter().any(|(k, _)| k == "TIME"));
+        assert!(lines.iter().any(|(k, _)| k == "DIST"));
+    }
+
+    #[test]
+    fn command_protocol_starts_and_reports() {
+        let mut s = Session::new(Athlete::default());
+        let r = s.command("config maxhr:190 pace:300 weight:70; start t:1700000000000 target:290");
+        assert!(r.contains("ok"));
+        let r2 = s.command("tick t:1700000001000");
+        assert!(r2.contains("hud|"));
+    }
+
+    #[test]
+    fn protocol_rejects_garbage() {
+        let mut s = Session::new(Athlete::default());
+        assert!(s.command("nonsense").contains("err"));
+    }
+
+    #[test]
+    fn steps_produce_cadence() {
+        let mut s = Session::new(Athlete::default());
+        s.on_steps(0, 0);
+        s.on_steps(60, 20_000);
+        assert!((s.hud().cadence_spm - 180.0).abs() < 1.0, "{}", s.hud().cadence_spm);
+    }
+
+    #[test]
+    fn goal_and_workout_commands() {
+        let mut s = Session::new(Athlete::default());
+        s.command("config pace:300; start t:0 goal:5000 goalpace:300 workout:intervals");
+        assert!(s.hud().step_label.len() > 0 || s.is_running());
+    }
+
+    #[test]
+    fn encode_cues_is_newline_records() {
+        let cues = vec![Cue::new(crate::coach::CueKind::Split, "Kilometre 1", Sound::Speech)];
+        let s = encode_cues(&cues);
+        assert!(s.starts_with("cue|speech|"));
+        assert_eq!(s.lines().count(), 1);
+    }
+}

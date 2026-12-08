@@ -1,0 +1,81 @@
+# Feature parity and deliberate scope
+
+Legend: **shipped** = implemented and covered by Rust tests · **next** =
+designed, not yet coded · **no** = deliberately excluded (reason given).
+
+## A. Recording (Strava free tier)
+
+| Feature | Runmax | Notes |
+|---|---|---|
+| GPS run recording, distance, time, pace | shipped | Rust `filter` + `session`; 1 Hz, accuracy gated |
+| Auto-pause with hysteresis | shipped | 0.45 m/s for 12 s, resume at 0.9 m/s |
+| Laps / splits | shipped | per-km splits, partial final split |
+| Cadence | shipped | hardware step counter, 1-min window |
+| Heart rate | shipped | any BLE strap that pairs with Android; 0.4 IIR smoothing |
+| Elevation gain | shipped | hysteresis on smoothed altitude |
+| Map on recording screen | **no** | biggest battery/memory cost, adds nothing to pace control |
+| Crash recovery of an in-progress run | next | Rust session is serialisable; needs a journal file |
+| Screen lock / configurable HUD | next | one fixed HUD for now, on purpose |
+| Export | shipped | GPX 1.1 + CSV written from Rust |
+| Offline by default | shipped | no INTERNET permission |
+
+## B. Analysis (Strava subscription tier)
+
+| Feature | Runmax | Notes |
+|---|---|---|
+| Grade Adjusted Pace | shipped | effort model + Minetti model, both tested |
+| Custom HR zones (5/6/7, LTHR, custom) | shipped | `zones.rs` |
+| Pace zones from threshold pace | shipped | 6-zone speed-anchored model |
+| Relative Effort | shipped | zone-weighted minutes |
+| Fitness & Freshness (CTL/ATL/TSB) | shipped | 42/7-day EWMA |
+| Training load (TRIMP + sRPE) | shipped | Banister + Foster |
+| ACWR | shipped, flagged as weak | surfaced with a caveat + better session-spike rule |
+| Session distance spike flag | shipped | BJSM 2025 rule (>10 % of 30-day longest run) |
+| Best efforts / PRs | next | needs persistent activity history |
+| Power / pace curve | next | needs history |
+| Race predictions | shipped (library) | Riegel + critical speed / D′ |
+| Readiness from HRV + RHR | shipped (library) | 7-day rolling lnRMSSD vs 60-day baseline |
+| Strength training | no | different product; would triple the scope |
+| Athlete Intelligence (generative summary) | no (by design) | needs an LLM and a server; the deterministic coach gives actionable text offline |
+| AI chat | no | same |
+
+## C. The live coach (not in Strava at all)
+
+| Capability | Runmax |
+|---|---|
+| Continuous pace-vs-target delta, motorsport style | shipped |
+| Spoken correction with magnitude ("12 s/km slow — pick it up") | shipped |
+| Escalating urgency tiers (gentle / firm / hard) | shipped |
+| Deadband + persistence + rate limit (no nagging) | shipped |
+| Trend warning ("losing 4 s/km per minute") | shipped |
+| HR-zone target with lag-aware instructions | shipped |
+| Hill mode: target switches to grade-adjusted pace | shipped |
+| Zone-breach reminders with hysteresis | shipped |
+| Early-pace guard (negative-split protection) | shipped |
+| Fatigue/fade detection vs first third | shipped |
+| Relative cadence coaching (own baseline, never "180") | shipped |
+| Goal progress + finish-time projection | shipped |
+| Structured workout player with countdowns and auto-advance | shipped |
+| Readiness-adjusted target (slower on depleted days) | next (engine ready) |
+| Voice + beep only + minimal verbosity presets | shipped |
+| Language/localisation of cues | next | strings are Rust `format!`, easy to template |
+
+## D. Social / network features
+
+| Feature | Runmax |
+|---|---|
+| Feed, kudos, comments, clubs, challenges, group events | no | needs a backend and a moderation surface |
+| Segments + Live Segments + Local Legends | next | local GPX-defined segments can be matched offline; leaderboards need a server |
+| Beacon / live location sharing | no | safety-relevant; doing it badly is worse than not doing it |
+| Heatmaps, suggested routes, 3-D flyover | no | server/data product |
+
+## E. Device / platform
+
+| Feature | Runmax |
+|---|---|
+| Android 7.0 (API 24) and up | shipped |
+| arm64 + armv7 + x86_64 | shipped |
+| No Play Services dependency | shipped |
+| Health Connect write of exercise/distance | next | needs the Health Connect client (adds ~200 KB) |
+| BLE sensor pairing UI | next | framework BLE is enough; no dependency needed |
+| Watch companion | no | out of scope |

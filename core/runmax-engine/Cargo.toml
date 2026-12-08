@@ -1,0 +1,16 @@
+[package]
+name = "runmax-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Deterministic training engine for Runmax: GPS filtering, pace/zone models, live coach, load and readiness."
+license = "MIT"
+
+[lib]
+name = "runmax_engine"
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,363 @@
+package ai.runmax
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.util.Log
+import ai.runmax.core.Cue
+import ai.runmax.core.Engine
+import ai.runmax.core.Hud
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Shared, process-wide view of the current run for the Activity to observe. */
+object RunmaxBus {
+    @Volatile var hud: Hud = emptyMap()
+    @Volatile var running: Boolean = false
+    @Volatile var paused: Boolean = false
+    @Volatile var lastCue: String = ""
+    @Volatile var summary: Map<String, String> = emptyMap()
+
+    var listener: ((Hud) -> Unit)? = null
+
+    fun publish(h: Hud) {
+        hud = h
+        running = h["running"] == "1"
+        paused = h["paused"] == "1"
+        val text = h["coach"].orEmpty()
+        if (text.isNotEmpty()) lastCue = text
+        listener?.invoke(h)
+    }
+}
+
+/**
+ * Foreground recording service.
+ *
+ * Uses the framework `LocationManager` rather than Play Services: no Google
+ * dependency, ~0 bytes of extra APK, and it works on Android 7 where Fused
+ * Location still needs a Play Services update to exist at all.
+ *
+ * Power strategy:
+ * * 1 Hz / 0 m displacement fixes while recording (minDistance 0 because a
+ *   track point is wanted even when stationary, so pace settles to zero).
+ * * A partial wake lock only while recording, released on stop, so a locked
+ *   phone does not drop the timer.
+ * * The coach ticks from the location callback; a 1 s handler tick covers
+ *   treadmill and GPS-gap periods without waking anything else.
+ */
+class RecordService : Service(), LocationListener, SensorEventListener {
+
+    private lateinit var engine: Engine
+    private lateinit var speech: Speech
+    private lateinit var lm: LocationManager
+    private lateinit var sensorManager: SensorManager
+    private var stepSensor: Sensor? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var ticker: Handler? = null
+    private var recording = false
+    private var verboseBeepsOnly = false
+    private var lastFixMs = 0L
+    private var startedIso: String = ""
+
+    override fun onCreate() {
+        super.onCreate()
+        engine = Engine()
+        speech = Speech(this)
+        lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        stepSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+        Log.i(TAG, "engine ${engine.version}")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> startRun()
+            ACTION_PAUSE -> {
+                if (recording) publish(engine.command("pause"))
+            }
+            ACTION_RESUME -> {
+                if (recording) publish(engine.command("resume"))
+            }
+            ACTION_STOP -> stopRun()
+            else -> Unit
+        }
+        return START_STICKY
+    }
+
+    private fun startRun() {
+        if (recording) return
+        startForeground(NOTIFICATION_ID, buildNotification("Recording", "Starting…"))
+        acquireWakeLock()
+        val cfg = Prefs.load(this)
+        val mode = when (cfg.mode) {
+            "hr" -> "hr"
+            "free" -> "free"
+            else -> "pace"
+        }
+        val workout = if (cfg.workout.isBlank()) "" else " workout:${cfg.workout}"
+        val cmd = buildString {
+            append("config maxhr:${cfg.maxHr} resthr:${cfg.restHr} pace:${cfg.thresholdPace}")
+            append(" weight:${cfg.weight} sex:${cfg.sex} preset:${cfg.preset}")
+            append(" imperial:${if (cfg.imperial) 1 else 0} cadence:${cfg.cadence}")
+            append("; start t:${System.currentTimeMillis()}")
+            if (cfg.goalMeters > 0) append(" goal:${cfg.goalMeters} goalpace:${cfg.goalPace}")
+            append(" target:${cfg.targetPace} mode:$mode zone:${cfg.zone}")
+            append(" verbosity:${cfg.verbosity}$workout")
+        }
+        val reply = engine.command(cmd)
+        startedIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
+        handleCues(reply.cues)
+        publish(reply)
+        recording = true
+        RunmaxBus.running = true
+
+        startLocationUpdates()
+        stepSensor?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+        startTicker()
+    }
+
+    @Suppress("MissingPermission")
+    private fun startLocationUpdates() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.w(TAG, "no location permission; cannot record")
+            return
+        }
+        try {
+            lm.requestLocationUpdates(
+                LocationManager.GPS_PROVIDER,
+                1000L,
+                0f,
+                this,
+                Looper.getMainLooper(),
+            )
+            // Network provider helps in the first few seconds before GPS locks.
+            lm.requestLocationUpdates(
+                LocationManager.NETWORK_PROVIDER,
+                2000L,
+                0f,
+                this,
+                Looper.getMainLooper(),
+            )
+            lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let { onLocationChanged(it) }
+        } catch (e: SecurityException) {
+            Log.e(TAG, "location denied", e)
+        } catch (e: IllegalArgumentException) {
+            Log.e(TAG, "provider unavailable", e)
+        }
+    }
+
+    private fun startTicker() {
+        val h = Handler(Looper.getMainLooper())
+        ticker = h
+        val tick = object : Runnable {
+            override fun run() {
+                if (!recording) return
+                val now = System.currentTimeMillis()
+                // Only tick when GPS has gone quiet; otherwise the fix path
+                // already drives the coach.
+                if (now - lastFixMs > 1500) {
+                    publish(engine.command("tick t:$now"))
+                }
+                h.postDelayed(this, 1000)
+            }
+        }
+        h.postDelayed(tick, 1000)
+    }
+
+    override fun onLocationChanged(location: Location) {
+        if (!recording) return
+        lastFixMs = System.currentTimeMillis()
+        val acc = if (location.hasAccuracy()) location.accuracy.toDouble() else 20.0
+        val speed = if (location.hasSpeed()) location.speed.toDouble() else Double.NaN
+        val alt = if (location.hasAltitude()) location.altitude else Double.NaN
+        val cmd = buildString {
+            append("fix t:${location.time} lat:${location.latitude} lon:${location.longitude}")
+            append(" alt:$alt speed:$speed acc:$acc")
+        }
+        publish(engine.command(cmd))
+        updateNotification()
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        if (!recording) return
+        if (event.sensor.type == Sensor.TYPE_STEP_COUNTER) {
+            val total = event.values[0].toLong()
+            engine.command("steps count:$total t:${System.currentTimeMillis()}")
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+
+    private fun publish(reply: ai.runmax.core.EngineReply) {
+        handleCues(reply.cues)
+        if (reply.hud.isNotEmpty()) RunmaxBus.publish(reply.hud)
+        if (reply.errors.isNotEmpty()) Log.w(TAG, "engine: ${reply.errors}")
+    }
+
+    private fun handleCues(cues: List<Cue>) {
+        for (cue in cues) {
+            if (verboseBeepsOnly && cue.isTone) continue
+            speech.announce(cue)
+        }
+    }
+
+    private fun updateNotification() {
+        val hud = RunmaxBus.hud
+        val dist = hud["dist"]?.toDoubleOrNull()?.div(1000.0) ?: 0.0
+        val sec = hud["elapsed"]?.toDoubleOrNull() ?: 0.0
+        val pace = hud["pace"]?.toDoubleOrNull() ?: 0.0
+        val title = String.format(Locale.US, "%.2f km · %d:%02d", dist, (sec / 60).toInt(), (sec % 60).toInt())
+        val text = if (pace > 0) {
+            String.format(Locale.US, "%d:%02d /km%s", (pace / 60).toInt(), (pace % 60).toInt(),
+                hud["coach"]?.let { " · $it" } ?: "")
+        } else {
+            hud["coach"].orEmpty()
+        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, buildNotification(title, text))
+    }
+
+    private fun buildNotification(title: String, text: String): Notification {
+        ensureChannel()
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            pendingFlags(),
+        )
+        val pause = PendingIntent.getBroadcast(
+            this, 1, Intent(this, RecordReceiver::class.java).setAction(ACTION_PAUSE),
+            pendingFlags(),
+        )
+        val stop = PendingIntent.getBroadcast(
+            this, 2, Intent(this, RecordReceiver::class.java).setAction(ACTION_STOP),
+            pendingFlags(),
+        )
+        @Suppress("DEPRECATION")
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            Notification.Builder(this)
+        }
+        return builder
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open)
+            .addAction(android.R.drawable.ic_media_pause, "Pause", pause)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop)
+            .build()
+    }
+
+    private fun pendingFlags(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val ch = NotificationChannel(
+                CHANNEL_ID, "Recording", NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Live run status"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    private fun acquireWakeLock() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "runmax:recording").apply {
+            setReferenceCounted(false)
+            acquire(6 * 60 * 60 * 1000L)
+        }
+    }
+
+    private fun stopRun() {
+        if (!recording) {
+            stopSelf()
+            return
+        }
+        val reply = engine.command("stop")
+        recording = false
+        RunmaxBus.running = false
+        RunmaxBus.summary = reply.summary
+        handleCues(reply.cues)
+        speech.speak("Run stopped.")
+        saveActivity()
+        lm.removeUpdates(this)
+        sensorManager.unregisterListener(this)
+        ticker?.removeCallbacksAndMessages(null)
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+        stopForeground(true)
+        stopSelf()
+    }
+
+    /** GPX is written by Rust; Kotlin only picks the directory. */
+    private fun saveActivity() {
+        try {
+            val gpx = engine.raw("gpx $startedIso").trim().replace("\\n", "\n")
+            if (gpx.startsWith("<?xml")) {
+                val dir = getExternalFilesDir("activities") ?: filesDir
+                dir.mkdirs()
+                val name = "runmax-${System.currentTimeMillis()}.gpx"
+                java.io.File(dir, name).writeText(gpx)
+                Log.i(TAG, "saved $name")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "could not save activity", e)
+        }
+    }
+
+    override fun onDestroy() {
+        ticker?.removeCallbacksAndMessages(null)
+        if (recording) stopRun()
+        speech.shutdown()
+        engine.close()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        private const val TAG = "RunmaxService"
+        private const val CHANNEL_ID = "runmax_recording"
+        private const val NOTIFICATION_ID = 42
+
+        const val ACTION_START = "ai.runmax.START"
+        const val ACTION_PAUSE = "ai.runmax.PAUSE"
+        const val ACTION_RESUME = "ai.runmax.RESUME"
+        const val ACTION_STOP = "ai.runmax.STOP"
+    }
+}

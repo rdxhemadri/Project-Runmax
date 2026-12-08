@@ -1,0 +1,18 @@
+# Rust
+core/target/
+
+# Android
+local.properties
+.gradle/
+app/build/
+build/
+app/src/main/jniLibs/
+*.apk
+*.aab
+*.iml
+.idea/
+captures/
+
+# Artefact under analysis: 176 MB, never distributed with source.
+*.xapk
+*.apks
