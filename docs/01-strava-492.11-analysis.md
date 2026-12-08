@@ -179,7 +179,59 @@ APK is ~1 MB instead of 176 MB.
 4. **minSdk 29** excludes Android 7/8 devices; Runmax builds for **24** (7.0) and
    ships `arm64-v8a`, `armeabi-v7a` and `x86_64`.
 
-## 6. What we deliberately do *not* copy
+## 6. Independent re-verification (later pass)
+
+Every structural claim above was re-checked with the Android SDK build-tools
+rather than trusted, because an analysis document that cannot be reproduced is a
+rumour. Commands and results:
+
+```bash
+unzip -l com.strava_492.11.xapk            # 18 entries, 176,451,094 B
+unzip com.strava.apk config.arm64_v8a.apk
+$ANDROID_HOME/build-tools/34.0.0/aapt2 dump badging com.strava.apk
+$ANDROID_HOME/build-tools/34.0.0/aapt2 dump strings com.strava.apk > strings.txt
+```
+
+| Claim | Verified value |
+|---|---|
+| versionName / versionCode | `492.11` / `12400828` |
+| `minSdk` / `targetSdk` | **29** / 36 (compileSdk 37) |
+| Split count | 15 (base + 11 locales + `arm64_v8a` + `xxxhdpi`) |
+| Base APK | 103,426,944 B |
+| `config.arm64_v8a` | 43,902,039 B |
+| Permissions | **52** declarations |
+| Health Connect reads | VO2max, HRV, respiratory rate, resting HR, skin temperature, sleep, steps, weight, active calories |
+| Resource strings | 15,077 |
+
+### One correction to the first pass
+
+The earlier wording said Strava's audio is purely event-triggered and that it has
+no live coaching. The string table shows that this build also ships
+**plan-driven audio coaching**:
+
+* `Live audio cues to guide every session`
+* `Live audio cues to keep you on track with your paces`
+* `Train with personalized plans, live audio coaching and more`
+* `Runna builds you a plan around your target distance, pace, and fitness level`
+
+That is the Runna bundle, and it is real. The accurate statement of the gap is
+narrower and more useful:
+
+> Strava's live audio is **scripted to a plan step** — it tells you what the
+> session says next. It does not run a control loop on the athlete's measured
+> pace and speak because the error persisted, it has no cumulative time delta
+> against a schedule, no anaerobic-reserve model, and it does not adjust the
+> target when the athlete's remaining capacity changes.
+
+Runmax implements that missing layer, and `docs/05-research-brief.md` explains
+why it is a different thing rather than a louder version of the same thing.
+
+Also confirmed: `Zone 1 … Zone 5+` plus `data_viz_graph_heart_rate_zone_1 … _7`
+strings, i.e. one 5-band UI over a 7-colour scale — which is exactly why Runmax
+treats the zone *model* (5/6/7, LTHR- or pace-anchored, custom) as the real
+feature rather than the count of bands.
+
+## 7. What we deliberately do *not* copy
 
 * No Strava code, resources, icons, colour values, strings, GraphQL fragments,
   protobufs or segment/leaderboard data.

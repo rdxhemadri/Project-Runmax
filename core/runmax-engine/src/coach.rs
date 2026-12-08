@@ -28,8 +28,14 @@
 //! The coach is pure logic: it returns cues as data, and the platform layer
 //! decides whether to speak, beep or buzz.
 
+use crate::delta;
+use crate::intensity::ZoneGoal;
 use crate::pace::{self, GapModel, PaceTarget};
 use crate::zones::Zones;
+
+/// Enough slots for every cue kind plus room to add more without silently
+/// aliasing cooldowns (the old 16 was one kind away from wrapping).
+const KIND_SLOTS: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetMode {
@@ -59,6 +65,8 @@ pub enum Verbosity {
 pub enum CueKind {
     Start,
     Split,
+    /// Cumulative time delta against the goal schedule.
+    Delta,
     PaceHigh,
     PaceLow,
     OnTarget,
@@ -73,6 +81,8 @@ pub enum CueKind {
     Countdown,
     Safety,
     Finish,
+    /// The target itself moved because the athlete's reserves changed.
+    Adapt,
 }
 
 impl CueKind {
@@ -90,7 +100,9 @@ impl CueKind {
             CueKind::Fatigue => 40,
             CueKind::Hill => 35,
             CueKind::Goal => 30,
+            CueKind::Delta => 28,
             CueKind::Trend => 25,
+            CueKind::Adapt => 24,
             CueKind::Cadence => 20,
             CueKind::Split => 15,
             CueKind::Start => 12,
@@ -149,6 +161,10 @@ pub struct CoachInput {
     pub cadence_spm: f64,
     /// Instantaneous speed, m/s (used for trend derivatives).
     pub speed_mps: f64,
+    /// Distance left to the goal, metres. NaN when there is no goal.
+    pub remaining_m: f64,
+    /// Remaining anaerobic reserve (D'), 0..1. NaN when unknown.
+    pub d_prime_fraction: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -189,6 +205,17 @@ pub struct CoachConfig {
     pub goal_pace_s_per_km: f64,
     /// Allow "on target" confirmations.
     pub confirm_on_target: bool,
+    /// The intensity zone the athlete is supposed to be holding, if any.
+    /// Used for discipline cues ("you are above Z2") independently of how the
+    /// target was set.
+    pub zone_goal: Option<ZoneGoal>,
+    /// Let D' reserve and current fade move the target within +/-6 %.
+    pub adaptive_pacing: bool,
+    /// Announce the cumulative schedule delta every `delta_interval_s`.
+    pub delta_cues: bool,
+    pub delta_interval_s: f64,
+    /// Speak up when heart rate or pace leaves the chosen zone.
+    pub zone_guard: bool,
 }
 
 impl Default for CoachConfig {
@@ -212,6 +239,11 @@ impl Default for CoachConfig {
             goal_distance_m: f64::NAN,
             goal_pace_s_per_km: f64::NAN,
             confirm_on_target: true,
+            zone_goal: None,
+            adaptive_pacing: true,
+            delta_cues: true,
+            delta_interval_s: 120.0,
+            zone_guard: true,
         }
     }
 }
@@ -224,7 +256,7 @@ struct Memory {
     error_since_s: Option<f64>,
     was_off_target: bool,
     last_cue_s: f64,
-    last_kind_s: [f64; 16],
+    last_kind_s: [f64; KIND_SLOTS],
     last_cue_rel: f64,
     // HR
     hr_above_since_s: Option<f64>,
@@ -250,6 +282,13 @@ struct Memory {
     hill_cue_s: f64,
     // Early-pace guard
     guard_checked: bool,
+    // Adaptive pacing: the target actually spoken about, after D' and fade.
+    adaptive_target: f64,
+    // Schedule delta cadence.
+    last_delta_cue_s: f64,
+    // Zone discipline persistence.
+    zone_over_since_s: Option<f64>,
+    zone_under_since_s: Option<f64>,
 }
 
 /// The coach itself.
@@ -261,11 +300,13 @@ pub struct Coach {
 
 impl Coach {
     pub fn new(cfg: CoachConfig) -> Self {
+        let adaptive = cfg.target.pace_s_per_km;
         Self {
             cfg,
             mem: Memory {
-                last_kind_s: [-1e9; 16],
+                last_kind_s: [-1e9; KIND_SLOTS],
                 next_km_mark: 1000.0,
+                adaptive_target: adaptive,
                 ..Default::default()
             },
         }
@@ -281,6 +322,7 @@ impl Coach {
             self.mem.was_off_target = false;
         }
         self.cfg.target = target;
+        self.mem.adaptive_target = target.pace_s_per_km;
     }
 
     pub fn set_target_mode(&mut self, mode: TargetMode) {
@@ -291,6 +333,7 @@ impl Coach {
             self.mem.hr_below_since_s = None;
             self.mem.hr_ignore_until_s = 0.0;
             self.mem.was_off_target = false;
+            self.mem.adaptive_target = self.cfg.target.pace_s_per_km;
         }
     }
 
@@ -298,6 +341,54 @@ impl Coach {
         self.cfg.goal_distance_m = distance_m;
         self.cfg.goal_pace_s_per_km = pace_s_per_km;
         self.mem.goal_marks_done = [false; 3];
+        self.mem.last_delta_cue_s = 0.0;
+    }
+
+    /// Hold an intensity zone.
+    ///
+    /// The pace band becomes the control target (aimed at the slow end for
+    /// sub-threshold presets) and the HR band becomes the discipline check. A
+    /// goal with no pace band (HR-only session) leaves the target alone.
+    pub fn set_zone(&mut self, goal: ZoneGoal) {
+        let pace = goal.target_pace();
+        if pace.is_finite() && pace > 0.0 {
+            self.cfg.target = PaceTarget::new(pace, goal.tolerance_s());
+            self.cfg.target_mode = TargetMode::Pace;
+            self.mem.adaptive_target = pace;
+        }
+        self.cfg.zone_goal = Some(goal);
+        self.mem.error_since_s = None;
+        self.mem.was_off_target = false;
+        self.mem.zone_over_since_s = None;
+        self.mem.zone_under_since_s = None;
+    }
+
+    pub fn zone_goal(&self) -> Option<ZoneGoal> {
+        self.cfg.zone_goal
+    }
+
+    pub fn set_adaptive(&mut self, on: bool) {
+        self.cfg.adaptive_pacing = on;
+        self.mem.adaptive_target = self.cfg.target.pace_s_per_km;
+    }
+
+    pub fn set_delta_cues(&mut self, on: bool) {
+        self.cfg.delta_cues = on;
+    }
+
+    pub fn set_zone_guard(&mut self, on: bool) {
+        self.cfg.zone_guard = on;
+    }
+
+    /// The pace the coach is currently asking for, after hill, D' and fade
+    /// adjustment. The HUD must show this, not the stated goal, or the athlete
+    /// is corrected against a number they cannot see.
+    pub fn target_now(&self) -> f64 {
+        if self.mem.adaptive_target.is_finite() && self.mem.adaptive_target > 0.0 {
+            self.mem.adaptive_target
+        } else {
+            self.cfg.target.pace_s_per_km
+        }
     }
 
     /// The pace the athlete should be running *right now*, accounting for
@@ -451,7 +542,16 @@ impl Coach {
 
         // ---- 4. Pace control loop -----------------------------------------
         if self.cfg.target_mode == TargetMode::Pace && input.pace_s_per_km.is_finite() {
-            let target_pace = self.effective_target_pace(input.grade);
+            let mut target_pace = self.effective_target_pace(input.grade);
+            if self.cfg.adaptive_pacing {
+                target_pace = delta::adaptive_target_pace(
+                    target_pace,
+                    input.remaining_m,
+                    input.d_prime_fraction,
+                    input.pace_s_per_km,
+                );
+            }
+            mem.adaptive_target = target_pace;
             let err = input.pace_s_per_km - target_pace; // >0 = too slow
             let tol = self.cfg.tolerance_s.max(self.cfg.target.tolerance_s);
             let abs_err = err.abs();
@@ -538,7 +638,123 @@ impl Coach {
             }
         }
 
-        // ---- 5. Cadence ----------------------------------------------------
+        // ---- 5. Zone discipline --------------------------------------------
+        // Separate from the control loop: the loop asks "are you on the target
+        // pace", this asks "are you in the zone you chose". On a hilly course
+        // the first can be true while the second is false, which is exactly how
+        // an easy run becomes a moderate one without anyone noticing.
+        if self.cfg.zone_guard {
+            if let Some(goal) = self.cfg.zone_goal {
+                let label = goal.label();
+                if goal.has_hr() && input.hr_bpm.is_finite() && input.hr_bpm > 30.0 {
+                    let over = input.hr_bpm - goal.hr.1;
+                    if over > 3.0 {
+                        let since = *mem.zone_over_since_s.get_or_insert(input.elapsed_s);
+                        if input.elapsed_s - since > 30.0 {
+                            mem.zone_over_since_s = None;
+                            offer!(Cue::new(
+                                CueKind::ZoneHigh,
+                                format!(
+                                    "You are above {} at {} bpm. Ease back to hold the zone.",
+                                    label,
+                                    input.hr_bpm.round() as i64
+                                ),
+                                Sound::BeepThenSpeech
+                            ));
+                        }
+                    } else {
+                        mem.zone_over_since_s = None;
+                    }
+                    let under = goal.hr.0 - input.hr_bpm;
+                    if under > 4.0 {
+                        let since = *mem.zone_under_since_s.get_or_insert(input.elapsed_s);
+                        if input.elapsed_s - since > 45.0 {
+                            mem.zone_under_since_s = None;
+                            offer!(Cue::new(
+                                CueKind::ZoneLow,
+                                format!("Heart rate is under {}. Build gradually into it.", label),
+                                Sound::Speech
+                            ));
+                        }
+                    } else {
+                        mem.zone_under_since_s = None;
+                    }
+                }
+                if goal.has_pace() && input.pace_s_per_km.is_finite() {
+                    let e = goal.pace_error(input.pace_s_per_km);
+                    if e < -6.0 {
+                        offer!(Cue::new(
+                            CueKind::PaceHigh,
+                            format!(
+                                "{} seconds per k inside {}. Slow down.",
+                                (-e).round() as i64,
+                                label
+                            ),
+                            Sound::Speech
+                        ));
+                    } else if e > 10.0 {
+                        offer!(Cue::new(
+                            CueKind::PaceLow,
+                            format!("{} seconds per k outside {}. Lift it.", e.round() as i64, label),
+                            Sound::Speech
+                        ));
+                    }
+                }
+            }
+        }
+
+        // ---- 6. Schedule delta (the motorsport part) ------------------------
+        // Cumulative time against the goal schedule, not an instantaneous pace
+        // error. GPS noise averages out of a sum, so this is the number that can
+        // be trusted late in a race and the only one that yields "you need X
+        // from here".
+        if self.cfg.delta_cues
+            && self.cfg.verbosity >= Verbosity::Standard
+            && self.cfg.goal_distance_m.is_finite()
+            && input.elapsed_s - mem.last_delta_cue_s >= self.cfg.delta_interval_s
+            && input.elapsed_s > 90.0
+        {
+            let goal_pace = if self.cfg.goal_pace_s_per_km.is_finite() {
+                self.cfg.goal_pace_s_per_km
+            } else {
+                self.cfg.target.pace_s_per_km
+            };
+            let d = delta::schedule_delta(
+                input.elapsed_s,
+                input.distance_m,
+                self.cfg.goal_distance_m,
+                goal_pace,
+                input.pace_s_per_km,
+            );
+            if d.valid && d.delta_s.abs() >= 5.0 {
+                mem.last_delta_cue_s = input.elapsed_s;
+                let text = if d.delta_s > 0.0 {
+                    if d.remaining_m > 300.0 && d.required_pace_s_per_km.is_finite() {
+                        format!(
+                            "You are {} on {} pace. You need {} from here.",
+                            d.phrase(),
+                            crate::units::fmt_pace(goal_pace),
+                            crate::units::fmt_pace(d.required_pace_s_per_km)
+                        )
+                    } else {
+                        format!(
+                            "You are {} on {} pace. Push.",
+                            d.phrase(),
+                            crate::units::fmt_pace(goal_pace)
+                        )
+                    }
+                } else {
+                    format!(
+                        "You are {} on {} pace. Hold this.",
+                        d.phrase(),
+                        crate::units::fmt_pace(goal_pace)
+                    )
+                };
+                offer!(Cue::new(CueKind::Delta, text, Sound::Speech));
+            }
+        }
+
+        // ---- 7. Cadence ----------------------------------------------------
         // Relative, never absolute. The baseline is learned while the athlete is
         // running steadily, and the cue only fires when turnover drops well
         // below their own norm, which is a fatigue signal worth acting on.
@@ -570,7 +786,7 @@ impl Coach {
             }
         }
 
-        // ---- 6. Fatigue / fade --------------------------------------------
+        // ---- 8. Fatigue / fade --------------------------------------------
         if input.elapsed_s <= 120.0 && input.pace_s_per_km.is_finite() {
             mem.first_third_pace_sum += input.pace_s_per_km;
             mem.first_third_pace_n += 1;
@@ -594,7 +810,7 @@ impl Coach {
             }
         }
 
-        // ---- 7. Early-pace guard ------------------------------------------
+        // ---- 9. Early-pace guard ------------------------------------------
         if self.cfg.negative_split_guard
             && !mem.guard_checked
             && input.elapsed_s > 180.0
@@ -657,7 +873,7 @@ impl Coach {
             if slow {
                 (
                     CueKind::PaceLow,
-                    format!("{} seconds per k slow. Pick it up.", mag),
+                    format!("{} seconds per k slow. Push.", mag),
                     Sound::Speech,
                 )
             } else {
@@ -670,7 +886,7 @@ impl Coach {
         } else if slow {
             (
                 CueKind::PaceLow,
-                format!("{} seconds per k slow. Lift slightly.", mag),
+                format!("{} seconds per k slow. Lift slightly to {}. Please maintain the effort.", mag, crate::units::fmt_pace(target_pace)),
                 Sound::Speech,
             )
         } else {
@@ -685,9 +901,11 @@ impl Coach {
 
     /// Reset per-run state but keep configuration.
     pub fn reset(&mut self) {
+        let adaptive = self.cfg.target.pace_s_per_km;
         self.mem = Memory {
-            last_kind_s: [-1e9; 16],
+            last_kind_s: [-1e9; KIND_SLOTS],
             next_km_mark: 1000.0,
+            adaptive_target: adaptive,
             ..Default::default()
         };
     }
@@ -706,7 +924,15 @@ mod tests {
             grade: 0.0,
             cadence_spm: 170.0,
             speed_mps: 1000.0 / pace,
+            remaining_m: f64::NAN,
+            d_prime_fraction: f64::NAN,
         }
+    }
+
+    fn input_with_goal(elapsed_s: f64, pace: f64, goal_m: f64) -> CoachInput {
+        let mut i = input(elapsed_s, pace);
+        i.remaining_m = (goal_m - i.distance_m).max(0.0);
+        i
     }
 
     fn coach() -> Coach {
@@ -833,6 +1059,86 @@ mod tests {
             }
         }
         assert!(found);
+    }
+
+    #[test]
+    fn cumulative_delta_is_spoken_when_behind() {
+        let mut c = coach();
+        c.set_goal(5000.0, 300.0);
+        // 4:00/km pace on a 5:00/km goal: 1 km ahead of schedule at 1 km.
+        let mut texts = vec![];
+        for t in 1..260 {
+            if let Some(cue) = c.tick(&input(t as f64, 300.0), 1.0) {
+                texts.push(cue.text);
+            }
+        }
+        // Introduce a sustained deficit and check the delta cue explains it.
+        for t in 260..700 {
+            if let Some(cue) = c.tick(&input_with_goal(t as f64, 330.0, 5000.0), 1.0) {
+                texts.push(cue.text);
+            }
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("You are") && t.contains("pace")),
+            "expected a schedule delta, got {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("You need") || t.contains("down")),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn zone_guard_catches_an_easy_run_going_hard() {
+        let mut c = Coach::new(CoachConfig {
+            target: PaceTarget::new(360.0, 10.0),
+            tolerance_s: 10.0,
+            ..Default::default()
+        });
+        c.set_zone(ZoneGoal::zone(2, 300.0, 190.0).unwrap());
+        let mut got = None;
+        for t in 1..120 {
+            let mut i = input(t as f64, 358.0);
+            i.hr_bpm = 172.0; // above the Z2 ceiling of 155.8
+            if let Some(cue) = c.tick(&i, 1.0) {
+                if cue.kind == CueKind::ZoneHigh {
+                    got = Some(cue);
+                    break;
+                }
+            }
+        }
+        let cue = got.expect("zone discipline cue");
+        assert!(cue.text.contains("zone"), "{}", cue.text);
+        assert!(cue.text.contains("Ease"), "{}", cue.text);
+    }
+
+    #[test]
+    fn adaptive_target_eases_when_the_tank_is_empty() {
+        let mut c = Coach::new(CoachConfig {
+            target: PaceTarget::new(300.0, 8.0),
+            adaptive_pacing: true,
+            ..Default::default()
+        });
+        let mut i = input_with_goal(100.0, 300.0, 10_000.0);
+        i.d_prime_fraction = 0.05;
+        c.tick(&i, 1.0);
+        assert!(c.target_now() > 300.0, "expected an easier target, got {}", c.target_now());
+        assert!(c.target_now() <= 318.0, "must stay bounded");
+    }
+
+    #[test]
+    fn adaptive_can_be_switched_off() {
+        let mut c = Coach::new(CoachConfig {
+            target: PaceTarget::new(300.0, 8.0),
+            adaptive_pacing: false,
+            ..Default::default()
+        });
+        let mut i = input_with_goal(100.0, 300.0, 10_000.0);
+        i.d_prime_fraction = 0.0;
+        c.tick(&i, 1.0);
+        assert!((c.target_now() - 300.0).abs() < 1e-9);
+        c.set_adaptive(true);
+        assert!(c.config().adaptive_pacing);
     }
 
     #[test]

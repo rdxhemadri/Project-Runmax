@@ -68,6 +68,11 @@ pub struct FitnessModel {
     head: usize,
     filled: usize,
     initialized: bool,
+    /// CTL snapshot once per day, so ramp rate is a difference rather than a
+    /// reconstruction.
+    ctl_hist: [f64; 8],
+    ctl_head: usize,
+    ctl_len: usize,
 }
 
 impl Default for FitnessModel {
@@ -85,6 +90,9 @@ impl FitnessModel {
             head: 0,
             filled: 0,
             initialized: false,
+            ctl_hist: [0.0; 8],
+            ctl_head: 0,
+            ctl_len: 0,
         }
     }
 
@@ -101,6 +109,31 @@ impl FitnessModel {
         if self.filled < 28 {
             self.filled += 1;
         }
+        self.ctl_hist[self.ctl_head] = self.ctl;
+        self.ctl_head = (self.ctl_head + 1) % 8;
+        if self.ctl_len < 8 {
+            self.ctl_len += 1;
+        }
+    }
+
+    /// Change in CTL over the last 7 days, i.e. "fitness points per week".
+    ///
+    /// The commonly used guardrail in the coaching literature and in every
+    /// training-platform UI is to keep this under roughly 5-8 points per week;
+    /// above that, injury risk climbs. It is a heuristic, which is why the app
+    /// shows it as a number with a threshold rather than as a verdict.
+    pub fn ramp_rate_per_week(&self) -> f64 {
+        if self.ctl_len < 8 {
+            return f64::NAN;
+        }
+        let week_ago = self.ctl_hist[self.ctl_head];
+        self.ctl - week_ago
+    }
+
+    /// True when ramp rate is in the "back off" band (>8 points/week).
+    pub fn is_ramping_too_fast(&self) -> bool {
+        let r = self.ramp_rate_per_week();
+        r.is_finite() && r > 8.0
     }
 
     pub fn ctl(&self) -> f64 {
@@ -305,6 +338,28 @@ mod tests {
             f.add_day(120.0);
         }
         assert!(f.tsb() < 0.0);
+    }
+
+    #[test]
+    fn ramp_rate_needs_history_and_tracks_build() {
+        let mut f = FitnessModel::new();
+        for _ in 0..3 {
+            f.add_day(50.0);
+        }
+        assert!(f.ramp_rate_per_week().is_nan(), "not enough history yet");
+        for _ in 0..10 {
+            f.add_day(50.0);
+        }
+        // A steady build always has a positive ramp once CTL is rising.
+        assert!(f.ramp_rate_per_week() > 0.0, "{}", f.ramp_rate_per_week());
+        let mut spike = FitnessModel::new();
+        for _ in 0..8 {
+            spike.add_day(0.0);
+        }
+        for _ in 0..8 {
+            spike.add_day(400.0);
+        }
+        assert!(spike.is_ramping_too_fast(), "{}", spike.ramp_rate_per_week());
     }
 
     #[test]

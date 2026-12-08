@@ -27,6 +27,14 @@ data class RunConfig(
     val verbosity: Int = 1,
     val mode: String = "pace",
     val workout: String = "",
+    /** Intensity zone 1..6 to hold; 0 keeps the plain pace-target behaviour. */
+    val intensity: Int = 0,
+    /** Let the D' reserve and pace fade move the target within +/-6 %. */
+    val adaptive: Boolean = true,
+    /** Speak the cumulative schedule delta every two minutes. */
+    val deltaCues: Boolean = true,
+    /** Bonded BLE heart-rate strap address, empty for none. */
+    val hrSource: String = "",
 )
 
 object Prefs {
@@ -58,6 +66,10 @@ object Prefs {
             verbosity = sp.getInt("verbosity", d.verbosity),
             mode = sp.getString("mode", d.mode) ?: d.mode,
             workout = sp.getString("workout", d.workout) ?: d.workout,
+            intensity = sp.getInt("intensity", d.intensity),
+            adaptive = sp.getBoolean("adaptive", d.adaptive),
+            deltaCues = sp.getBoolean("delta_cues", d.deltaCues),
+            hrSource = sp.getString("hr_source", d.hrSource) ?: d.hrSource,
         )
     }
 
@@ -79,6 +91,10 @@ object Prefs {
             .putInt("verbosity", c.verbosity)
             .putString("mode", c.mode)
             .putString("workout", c.workout)
+            .putInt("intensity", c.intensity)
+            .putBoolean("adaptive", c.adaptive)
+            .putBoolean("delta_cues", c.deltaCues)
+            .putString("hr_source", c.hrSource)
             .apply()
     }
 }

@@ -18,24 +18,30 @@
 #![deny(clippy::float_cmp)]
 
 pub mod coach;
+pub mod delta;
 pub mod filter;
 pub mod geo;
+pub mod intensity;
 pub mod load;
 pub mod pace;
 pub mod readiness;
 pub mod record;
 pub mod session;
 pub mod units;
+pub mod vdot;
 pub mod workout;
 pub mod zones;
 
 pub use coach::{Coach, CoachConfig, CoachInput, Cue, CueKind, Sound, TargetMode, Verbosity};
+pub use delta::{PaceDelta, DPrime};
 pub use filter::{CleanFix, FilterConfig, MotionState, RawFix, TrackFilter};
+pub use intensity::{IntensityPreset, ZoneGoal};
 pub use load::{critical_speed, riegel, FitnessModel, Sex};
 pub use pace::{GapModel, GradeEstimator, PaceSmoother, PaceTarget};
 pub use readiness::{readiness, HrvDay, Readiness, ReadinessBand};
 pub use record::{Activity, Sample, Split, Summary};
 pub use session::{Athlete, Hud, Session};
+pub use vdot::TrainingPaces;
 pub use workout::{template, Step, StepDuration, StepKind, StepTarget, Workout, WorkoutPlayer};
 pub use zones::{Zone, ZonePreset, ZoneTime, Zones};
 

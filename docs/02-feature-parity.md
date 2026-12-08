@@ -34,12 +34,17 @@ designed, not yet coded · **no** = deliberately excluded (reason given).
 | Best efforts / PRs | next | needs persistent activity history |
 | Power / pace curve | next | needs history |
 | Race predictions | shipped (library) | Riegel + critical speed / D′ |
+| **VDOT training paces (E/M/T/I/R) from any race** | shipped | `vdot.rs`, equations not a table; `paces dist:… time:…` |
+| **Race-time equivalence from VDOT** | shipped | bisection on the same equations |
+| **Aerobic decoupling (Pa:HR)** | shipped | `Activity::decoupling_pct`, 5 % coaching threshold |
+| **CTL ramp rate flag (>8 points/week)** | shipped | `FitnessModel::ramp_rate_per_week` |
+| **Monotony / strain** | shipped | Foster 1998 |
 | Readiness from HRV + RHR | shipped (library) | 7-day rolling lnRMSSD vs 60-day baseline |
 | Strength training | no | different product; would triple the scope |
 | Athlete Intelligence (generative summary) | no (by design) | needs an LLM and a server; the deterministic coach gives actionable text offline |
 | AI chat | no | same |
 
-## C. The live coach (not in Strava at all)
+## C. The live coach (the layer Strava's plan cues do not cover)
 
 | Capability | Runmax |
 |---|---|
@@ -59,6 +64,15 @@ designed, not yet coded · **no** = deliberately excluded (reason given).
 | Readiness-adjusted target (slower on depleted days) | next (engine ready) |
 | Voice + beep only + minimal verbosity presets | shipped |
 | Language/localisation of cues | next | strings are Rust `format!`, easy to template |
+| **6 intensity presets (Z1–Z6) with pace + HR + RPE bands** | shipped | `intensity.rs`; sub-threshold bias on Z4 |
+| **Custom zone: any pace band and/or HR band** | shipped | `ZoneGoal::custom`, `set zfast:… zslow:… zhrlo:… zhrhi:…` |
+| **Cumulative schedule delta ("14 s down on 4:30 pace")** | shipped | `delta.rs`; spoken at most every 2 min, silent inside 5 s |
+| **"Pace you now need" over the remaining distance** | shipped | `required_pace_s_per_km` |
+| **D′ reserve model + adaptive target (bounded ±6 %)** | shipped | `DPrime`, `adaptive_target_pace` |
+| **Zone-discipline reminder ("you are above Z2, ease back")** | shipped | separate from the pace loop; 30 s up / 45 s down persistence |
+| **Hold-zone pace band warnings ("8 s/km inside Z2, slow down")** | shipped | |
+| **RPE target (Borg CR10) resolved to a pace band** | shipped | `preset_for_rpe` |
+| Voice says push / ease / hold / maintain explicitly | shipped | tiered cue text |
 
 ## D. Social / network features
 
@@ -77,5 +91,6 @@ designed, not yet coded · **no** = deliberately excluded (reason given).
 | arm64 + armv7 + x86_64 | shipped |
 | No Play Services dependency | shipped |
 | Health Connect write of exercise/distance | next | needs the Health Connect client (adds ~200 KB) |
-| BLE sensor pairing UI | next | framework BLE is enough; no dependency needed |
+| **BLE heart-rate strap pairing** | shipped | `BleHr.kt`: standard 0x180D/0x2A37, bonded-device picker, no dependency |
+| **12 workout templates** | shipped | easy, long, tempo, threshold, intervals, norwegian 4×4, 30/30, cruise, hills, fartlek, strides, freeform |
 | Watch companion | no | out of scope |

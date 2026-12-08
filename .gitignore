@@ -1,6 +1,9 @@
 # Rust
 core/target/
 
+# Local build toolchain (JDK + rustup installed by the agent)
+.toolchain/
+
 # Android
 local.properties
 .gradle/

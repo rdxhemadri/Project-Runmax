@@ -18,11 +18,25 @@ android {
         applicationId = "ai.runmax"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+        ndkVersion = "27.0.12077973"
         ndk {
             // 32-bit ARM matters: Android 7 era devices are often armv7.
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+    }
+
+    // Per-ABI APKs. The universal APK stays for sideloading convenience, but the
+    // split builds are what a Play upload would use: an arm64 phone downloads
+    // one lib, not three. This is the single largest size win available without
+    // touching code (~40 % off the download for a 64-bit device).
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
         }
     }
 
@@ -55,6 +69,13 @@ android {
 
     buildFeatures {
         buildConfig = true
+    }
+
+    // Drop the Play dependency metadata block from the APK; it is only read by
+    // the installer and costs a few KB in every build.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 }
 

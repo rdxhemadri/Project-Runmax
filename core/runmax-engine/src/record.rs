@@ -41,6 +41,10 @@ pub struct Summary {
     pub elevation_gain_m: f64,
     pub calories: f64,
     pub avg_cadence_spm: f64,
+    /// Aerobic decoupling, percent: how much the speed:heart-rate ratio fell
+    /// between the first and second half. Above ~5 % on a steady run means the
+    /// aerobic base is not yet durable at that pace (Friel's Pa:HR test).
+    pub decoupling_pct: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -128,6 +132,7 @@ impl Activity {
                 0.0
             },
             avg_cadence_spm: if cad_n > 0.0 { cad_sum / cad_n } else { 0.0 },
+            decoupling_pct: self.decoupling_pct(),
         };
 
         // Splits at every kilometre plus the final partial.
@@ -175,6 +180,60 @@ impl Activity {
             });
         }
         self.splits = splits;
+    }
+
+    /// Aerobic decoupling (Pa:HR) over the activity.
+    ///
+    /// Compares the mean speed / mean heart rate of the first half with the
+    /// second half. Cardiac drift at constant pace makes the ratio fall, and
+    /// Friel's coaching rule of thumb is that under 5 % is well-coupled aerobic
+    /// work while more than 5 % suggests the pace was above the durable aerobic
+    /// ceiling for that athlete that day.
+    ///
+    /// Deliberately crude in two ways: it uses sample means rather than
+    /// time-weighted integrals, and it splits by sample count rather than by a
+    /// warm-up-adjusted window. At 1 Hz those are the same thing, and anything
+    /// cleverer would need assumptions the app cannot verify.
+    pub fn decoupling_pct(&self) -> f64 {
+        let n = self.samples.len();
+        if n < 120 {
+            return f64::NAN;
+        }
+        let mid = n / 2;
+        let mean = |slice: &[Sample]| -> (f64, f64) {
+            let mut sp = 0.0;
+            let mut hr = 0.0;
+            let mut c = 0.0;
+            for s in slice {
+                if s.speed_mps.is_finite() && s.hr_bpm.is_finite() && s.hr_bpm > 30.0 {
+                    sp += s.speed_mps;
+                    hr += s.hr_bpm;
+                    c += 1.0;
+                }
+            }
+            if c > 0.0 {
+                (sp / c, hr / c)
+            } else {
+                (f64::NAN, f64::NAN)
+            }
+        };
+        let (s1, h1) = mean(&self.samples[..mid]);
+        let (s2, h2) = mean(&self.samples[mid..]);
+        if !s1.is_finite() || !s2.is_finite() || h1 <= 0.0 || h2 <= 0.0 {
+            return f64::NAN;
+        }
+        let r1 = s1 / h1;
+        let r2 = s2 / h2;
+        if r1 <= 0.0 {
+            return f64::NAN;
+        }
+        (r1 - r2) / r1 * 100.0
+    }
+
+    /// True when decoupling exceeds the 5 % coaching threshold.
+    pub fn is_aerobically_decoupled(&self) -> bool {
+        let d = self.decoupling_pct();
+        d.is_finite() && d > 5.0
     }
 
     /// Minimal, standards-compliant GPX 1.1 (opens in Strava, Garmin, QGIS).
@@ -333,6 +392,38 @@ mod tests {
         assert!(gpx.contains("<trkpt"));
         assert!(gpx.contains("<gpxtpx:hr>150</gpxtpx:hr>"));
         assert!(gpx.trim_end().ends_with("</gpx>"));
+    }
+
+    #[test]
+    fn decoupling_detects_a_fading_second_half() {
+        let mut a = Activity::default();
+        for i in 0..400 {
+            // Constant HR, 6 % slower in the second half: classic drift.
+            let speed = if i < 200 { 3.2 } else { 3.0 };
+            a.push(Sample {
+                t_ms: i as i64 * 1000,
+                lat: 51.0 + i as f64 * 0.00002,
+                lon: 0.0,
+                alt_m: 10.0,
+                speed_mps: speed,
+                hr_bpm: 150.0,
+                cadence_spm: 170.0,
+                dist_m: i as f64 * 3.1,
+                grade: 0.0,
+            });
+        }
+        a.finalise(70.0, 190.0);
+        let d = a.summary.decoupling_pct;
+        assert!(d > 5.0 && d < 7.5, "got {d}");
+        assert!(a.is_aerobically_decoupled());
+    }
+
+    #[test]
+    fn steady_run_is_well_coupled() {
+        let mut a = activity(400);
+        a.finalise(70.0, 190.0);
+        assert!(a.summary.decoupling_pct.abs() < 0.01);
+        assert!(!a.is_aerobically_decoupled());
     }
 
     #[test]

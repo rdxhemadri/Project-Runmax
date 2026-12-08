@@ -22,7 +22,9 @@
 //! `cue|kind|sound|text`, `hud|key=value;key=value`, `summary|...`, `ok`, `err|...`.
 
 use crate::coach::{Coach, CoachConfig, CoachInput, Cue, Sound, TargetMode, Verbosity};
+use crate::delta::{self, DPrime};
 use crate::filter::{FilterConfig, RawFix, TrackFilter};
+use crate::intensity::{self, ZoneGoal};
 use crate::load::{relative_effort, Sex};
 use crate::pace::{GapModel, GradeEstimator, PaceSmoother, PaceTarget};
 use crate::record::{Activity, Sample, Summary};
@@ -40,6 +42,12 @@ pub struct Athlete {
     pub sex: Sex,
     pub imperial: bool,
     pub cadence_target_spm: f64,
+    /// Critical speed in m/s (the heavy/severe boundary). NaN or 0 means
+    /// "derive it from threshold pace", which is a good approximation because
+    /// LT2 and CS sit within a few percent of each other.
+    pub critical_speed_mps: f64,
+    /// Anaerobic distance reserve D' in metres. 150-250 m is typical.
+    pub d_prime_m: f64,
 }
 
 impl Default for Athlete {
@@ -52,6 +60,8 @@ impl Default for Athlete {
             sex: Sex::Male,
             imperial: false,
             cadence_target_spm: 168.0,
+            critical_speed_mps: f64::NAN,
+            d_prime_m: delta::DEFAULT_D_PRIME_M,
         }
     }
 }
@@ -73,8 +83,18 @@ pub struct Hud {
     pub cadence_spm: f64,
     pub grade: f64,
     pub target_pace_s: f64,
-    /// Positive = slower than target.
+    /// Positive = slower than target pace.
     pub delta_s: f64,
+    /// Cumulative time delta against the goal schedule. Positive = behind.
+    pub schedule_delta_s: f64,
+    /// Finish time projected from current pace, decayed toward the target.
+    pub projected_finish_s: f64,
+    /// Pace required over the remaining distance to still hit the goal time.
+    pub required_pace_s_per_km: f64,
+    /// Remaining anaerobic reserve, 0..1 (NaN when unknown).
+    pub d_prime_fraction: f64,
+    /// Intensity zone being held, e.g. "Z2 Endurance".
+    pub zone_label: String,
     pub coach_text: String,
     pub step_label: String,
     pub step_remaining_s: f64,
@@ -108,6 +128,10 @@ pub struct Session {
     target_override: Option<PaceTarget>,
     total_ascent_m: f64,
     last_alt: f64,
+    cs_mps: f64,
+    dprime: DPrime,
+    goal_m: f64,
+    goal_pace_s: f64,
 }
 
 impl Default for Session {
@@ -124,6 +148,12 @@ impl Session {
         coach_cfg.hr_zones = hr_zones;
         coach_cfg.target = PaceTarget::new(athlete.threshold_pace_s + 60.0, 10.0);
         coach_cfg.cadence_drop_fraction = 0.08;
+        let cs_mps = if athlete.critical_speed_mps.is_finite() && athlete.critical_speed_mps > 0.0
+        {
+            athlete.critical_speed_mps
+        } else {
+            units::sec_per_km_to_mps(athlete.threshold_pace_s)
+        };
         Self {
             athlete,
             filter: TrackFilter::new(FilterConfig::default()),
@@ -154,6 +184,10 @@ impl Session {
             target_override: None,
             total_ascent_m: 0.0,
             last_alt: f64::NAN,
+            cs_mps,
+            dprime: DPrime::new(athlete.d_prime_m),
+            goal_m: f64::NAN,
+            goal_pace_s: f64::NAN,
         }
     }
 
@@ -219,7 +253,45 @@ impl Session {
     }
 
     pub fn set_target_mode(&mut self, mode: TargetMode) {
+        // RPE has no sensor. Resolve the athlete's rating to the pace band their
+        // own threshold says that effort costs, then coach pace normally.
+        if let TargetMode::Rpe(n) = mode {
+            if let Some(p) = intensity::preset_for_rpe(n) {
+                let goal = ZoneGoal::from_preset(p, self.athlete.threshold_pace_s, self.athlete.max_hr);
+                self.coach.set_zone(goal);
+                return;
+            }
+        }
         self.coach.set_target_mode(mode);
+    }
+
+    /// Hold intensity zone `zone` (1..6): pace band for control, HR band for
+    /// discipline.
+    pub fn set_intensity_zone(&mut self, zone: u8) {
+        if let Some(goal) = ZoneGoal::zone(zone, self.athlete.threshold_pace_s, self.athlete.max_hr)
+        {
+            self.coach.set_zone(goal);
+        }
+    }
+
+    /// Anything the presets do not cover. Pass NaN for a band to leave it out.
+    pub fn set_custom_zone(
+        &mut self,
+        pace_fast_s: f64,
+        pace_slow_s: f64,
+        hr_low: f64,
+        hr_high: f64,
+    ) {
+        let goal = ZoneGoal::custom("Custom", (pace_fast_s, pace_slow_s), (hr_low, hr_high));
+        self.coach.set_zone(goal);
+    }
+
+    pub fn set_adaptive(&mut self, on: bool) {
+        self.coach.set_adaptive(on);
+    }
+
+    pub fn d_prime_fraction(&self) -> f64 {
+        self.dprime.fraction()
     }
 
     pub fn set_target_pace(&mut self, pace_s: f64) {
@@ -230,6 +302,8 @@ impl Session {
     }
 
     pub fn set_goal(&mut self, distance_m: f64, pace_s: f64) {
+        self.goal_m = distance_m;
+        self.goal_pace_s = pace_s;
         self.coach.set_goal(distance_m, pace_s);
     }
 
@@ -258,6 +332,7 @@ impl Session {
         if clean.accepted {
             let dt = ((clean.t_ms - self.last_tick_ms) as f64 / 1000.0).clamp(0.0, 5.0);
             let speed = self.smoother.update(clean.speed_mps);
+            self.dprime.update(dt, speed, self.cs_mps);
             let dist = self.filter.total_distance_m();
             let grade = self.grade.push(dist, clean.alt_m);
             if clean.alt_m.is_finite() {
@@ -302,6 +377,8 @@ impl Session {
                 grade,
                 cadence_spm: self.last_cadence,
                 speed_mps: speed,
+                remaining_m: self.remaining_m(dist),
+                d_prime_fraction: self.dprime.fraction(),
             };
             if let Some(cue) = self.coach.tick(&input, dt) {
                 cues.push(cue);
@@ -332,14 +409,17 @@ impl Session {
         }
         self.last_tick_ms = t_ms;
         let speed = self.smoother.speed_mps();
+        let dist = self.filter.total_distance_m();
         let input = CoachInput {
             elapsed_s: (t_ms - self.start_ms) as f64 / 1000.0,
-            distance_m: self.filter.total_distance_m(),
+            distance_m: dist,
             pace_s_per_km: units::mps_to_sec_per_km(speed),
             hr_bpm: self.last_hr,
             grade: self.grade.current(),
             cadence_spm: self.last_cadence,
             speed_mps: speed,
+            remaining_m: self.remaining_m(dist),
+            d_prime_fraction: self.dprime.fraction(),
         };
         if let Some(cue) = self.coach.tick(&input, dt) {
             cues.push(cue);
@@ -349,6 +429,14 @@ impl Session {
         }
         self.remember(&cues);
         cues
+    }
+
+    fn remaining_m(&self, dist_m: f64) -> f64 {
+        if self.goal_m.is_finite() && self.goal_m > 0.0 {
+            (self.goal_m - dist_m).max(0.0)
+        } else {
+            f64::NAN
+        }
     }
 
     pub fn on_hr(&mut self, bpm: f64) {
@@ -408,19 +496,33 @@ impl Session {
         let moving_s = self.filter.moving_ms() as f64 / 1000.0;
         let avg_pace = if dist > 5.0 { moving_s / (dist / 1000.0) } else { 0.0 };
         let grade = self.grade.current();
-        let target = self
-            .coach
-            .effective_target_pace(grade);
-        let target = if target.is_finite() {
-            target
-        } else {
-            self.target_override.map(|t| t.pace_s_per_km).unwrap_or(f64::NAN)
+        // Always the number the coach is actually asking for, including the
+        // hill, D' and fade adjustments. Showing the stated goal instead would
+        // correct the athlete against something they cannot see.
+        let target = match self.coach.config().target_mode {
+            TargetMode::Pace => self.coach.target_now(),
+            _ => self
+                .target_override
+                .map(|t| t.pace_s_per_km)
+                .unwrap_or(f64::NAN),
         };
         let delta = if target.is_finite() && pace.is_finite() {
             pace - target
         } else {
             f64::NAN
         };
+        let elapsed = if self.running {
+            (self.last_tick_ms - self.start_ms) as f64 / 1000.0
+        } else {
+            0.0
+        };
+        let sched = delta::schedule_delta(
+            elapsed,
+            dist,
+            self.goal_m,
+            self.goal_pace_s,
+            pace,
+        );
         let (step_label, step_remaining, workout_name) = match &self.workout {
             Some(p) => (
                 p.current().map(|s| s.label.to_string()).unwrap_or_default(),
@@ -457,6 +559,15 @@ impl Session {
             grade,
             target_pace_s: target,
             delta_s: delta,
+            schedule_delta_s: sched.delta_s,
+            projected_finish_s: sched.projected_finish_s,
+            required_pace_s_per_km: sched.required_pace_s_per_km,
+            d_prime_fraction: self.dprime.fraction(),
+            zone_label: self
+                .coach
+                .zone_goal()
+                .map(|g| g.label())
+                .unwrap_or_default(),
             coach_text: self.last_coach_text.clone(),
             step_label,
             step_remaining_s: step_remaining,
@@ -647,6 +758,22 @@ impl Session {
                         let w = crate::workout::template(w, self.athlete.threshold_pace_s);
                         self.set_workout(w);
                     }
+                    if let Some(z) = kv.get("izone") {
+                        match z.parse::<u8>() {
+                            Ok(n) => self.set_intensity_zone(n),
+                            Err(_) => {
+                                if let Some(p) = intensity::preset_by_name(z) {
+                                    self.set_intensity_zone(p.zone);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(v) = f("adaptive") {
+                        self.set_adaptive(v > 0.5);
+                    }
+                    if let Some(v) = f("delta") {
+                        self.coach.set_delta_cues(v > 0.5);
+                    }
                     out.push_str("ok\n");
                 }
                 "fix" => {
@@ -716,7 +843,46 @@ impl Session {
                             _ => Verbosity::Chatty,
                         });
                     }
+                    if let Some(z) = kv.get("izone") {
+                        match z.parse::<u8>() {
+                            Ok(n) => self.set_intensity_zone(n),
+                            Err(_) => {
+                                if let Some(p) = intensity::preset_by_name(z) {
+                                    self.set_intensity_zone(p.zone);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(v) = f("adaptive") {
+                        self.set_adaptive(v > 0.5);
+                    }
+                    if let Some(v) = f("delta") {
+                        self.coach.set_delta_cues(v > 0.5);
+                    }
+                    if let Some(v) = f("goal") {
+                        let gp = f("goalpace").unwrap_or(self.athlete.threshold_pace_s);
+                        self.set_goal(v, gp);
+                    }
+                    if f("zfast").is_some() || f("zslow").is_some() {
+                        self.set_custom_zone(
+                            f("zfast").unwrap_or(f64::NAN),
+                            f("zslow").unwrap_or(f64::NAN),
+                            f("zhrlo").unwrap_or(f64::NAN),
+                            f("zhrhi").unwrap_or(f64::NAN),
+                        );
+                    }
                     out.push_str("ok\n");
+                }
+                "paces" => {
+                    let d = f("dist").unwrap_or(5000.0);
+                    let t = f("time").unwrap_or(1200.0);
+                    let p = crate::vdot::TrainingPaces::from_race(d, t);
+                    out.push_str(&format!(
+                        "paces|vdot={:.1};easy={:.0}-{:.0};marathon={:.0}-{:.0};threshold={:.0}-{:.0};interval={:.0}-{:.0};repetition={:.0}-{:.0}\n",
+                        p.vdot, p.easy.0, p.easy.1, p.marathon.0, p.marathon.1,
+                        p.threshold.0, p.threshold.1, p.interval.0, p.interval.1,
+                        p.repetition.0, p.repetition.1
+                    ));
                 }
                 "gpx" => {
                     let iso = positional.first().copied().unwrap_or("1970-01-01T00:00:00Z");
@@ -752,6 +918,20 @@ impl Session {
         s.push_str(&format!("grade={:.3};", h.grade));
         s.push_str(&format!("target={:.0};", finite_or_zero(h.target_pace_s)));
         s.push_str(&format!("delta={:.0};", finite_or_zero(h.delta_s)));
+        s.push_str(&format!("sd={:.0};", finite_or_zero(h.schedule_delta_s)));
+        s.push_str(&format!(
+            "proj={:.0};",
+            finite_or_zero(h.projected_finish_s)
+        ));
+        s.push_str(&format!(
+            "reqpace={:.0};",
+            finite_or_zero(h.required_pace_s_per_km)
+        ));
+        s.push_str(&format!(
+            "dprime={:.2};",
+            finite_or_zero(h.d_prime_fraction)
+        ));
+        s.push_str(&format!("zlabel={};", h.zone_label.replace(';', " ")));
         s.push_str(&format!("step={};", h.step_label));
         s.push_str(&format!("coach={}", h.coach_text.replace(';', " ")));
         s

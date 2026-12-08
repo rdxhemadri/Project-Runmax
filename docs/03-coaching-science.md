@@ -186,7 +186,105 @@ they run steadily and speaks only when turnover drops >8 % below it — which is
 fatigue cue, not a form lecture. This replaced the initial absolute-threshold
 implementation after reading the evidence.
 
-## 10. Things we chose not to build
+## 10. The anaerobic reserve model (D′) and adaptive pacing
+
+Critical speed separates sustainable from depleting running. Distance covered
+above CS comes out of a finite reserve **D′**, and the reserve refills
+exponentially only while you are below CS — faster the easier you go:
+
+| Recovery intensity | τ |
+|---|---|
+| light (< 75 % CS) | ≈ 119 s |
+| moderate (75–90 % CS) | ≈ 190 s |
+| heavy (> 90 % CS) | ≈ 336 s |
+
+(2026 *Sports Medicine* scoping review of critical speed and D′ in running,
+summarising the running adaptation of Skiba's `W'bal` model. The over-ground
+version predicted time-to-exhaustion within ~4 % in the 2019 *EJAP* intermittent
+running study; the original cycling constants are `τ = 546·e^(-0.01·D_CP) + 316`,
+from Skiba et al. 2012. **The two disagree**: the running review's `372·e^(-0.02·D)`
+and the cycling `546·e^(-0.01·D)` are not interchangeable, which is why Runmax
+uses the three published running anchors directly and interpolates, rather than
+borrowing the cycling equation.)
+
+What the coach does with it (`delta.rs`):
+
+1. **Spend:** `D′ -= (v − CS)·dt` while above CS.
+2. **Refill:** `D′ += (D′₀ − D′)·(1 − e^(−dt/τ))` while below.
+3. **Adjust the target**, bounded:
+   * reserve < 20 % with > 1 km to go → ease up to 3 %;
+   * reserve > 60 % with < 600 m to go → sharpen up to 2 %;
+   * currently > 4 % slower than goal → concede up to 4 %;
+   * never outside ±6 % of the stated goal.
+
+Why bound it: an athlete who is 3 km from the end with an empty tank needs a
+target they can actually hit, not a lecture. But a coach that moves the target
+20 % mid-run is not coaching. ±6 % is the largest change that still reads as
+"same session, adjusted" rather than "give up".
+
+**Honest limit:** D′ from a two-point CS estimate is noisy, and the model is
+validated for time-to-exhaustion, not for predicting a finishing time. It is used
+as a risk signal and a bounded target adjustment — never as a race prediction.
+
+## 11. The cumulative delta, and why it beats instantaneous pace error
+
+At 1 Hz, consumer GPS produces ±10 s/km swings on bad stretches. An
+instantaneous error therefore says "you are 14 s/km slow" when nothing has
+changed. A cumulative delta — *expected time at this distance versus the clock* —
+integrates that noise away, and it is the only form that yields the number a
+runner needs late in a race: **the pace now required**.
+
+Projection deliberately blends target (70 %) with current pace (30 %). Pure
+extrapolation of current pace turns one fast kilometre into a world record and
+one slow one into a disaster; the blend moves toward reality without
+overreacting to a single split.
+
+## 12. VDOT: paces from equations, not a table
+
+Daniels' system is public arithmetic (`vdot.rs`):
+
+```text
+VO2(v)     = -4.60 + 0.182258·v + 0.000104·v²
+%VO2max(t) = 0.80 + 0.1894393·e^(-0.012778·t) + 0.2989558·e^(-0.1932605·t)
+VDOT       = VO2(race v) / %VO2max(race t)
+```
+
+Solving the quadratic for the velocity at a fraction of VDOT produces the E/M/T/I/R
+bands at any fitness level. A 20:00 5K evaluates to VDOT 49.8, T ≈ 4:16/km and
+R ≈ 3:42/km; the published VDOT 50 row is T 4:14 and R 3:38, so the equations
+reproduce the table within a few seconds without carrying it.
+
+Caveats stated in the UI: VDOT assumes a maximal, well-paced effort, and a time
+trial inside a training week underestimates fitness.
+
+## 13. Two post-run numbers that earn their place
+
+* **Aerobic decoupling (Pa:HR).** First-half versus second-half speed:HR ratio.
+  Above ~5 % on a steady run, the pace exceeded the durable aerobic ceiling for
+  that day (Friel's test). Implemented with means, not integrals, and with a
+  120-sample minimum, because anything cleverer needs assumptions the app cannot
+  verify.
+* **CTL ramp rate.** Fitness points per week; the coaching heuristic is to stay
+  under 5–8. Runmax computes it as a 7-day difference and flags >8 with the same
+  "context, not verdict" treatment as ACWR.
+
+## 14. Six zones: what the sixth one is for
+
+Strava ships a 5-band UI over a 7-colour scale; Norwegian practice uses 5 bands
+with the threshold domain split by *lactate*, not by %HRmax. Runmax's 6 presets
+split the easy domain (Z1/Z2) and the threshold domain (Z3/Z4), which is the
+split that matters for the two coaching interventions above:
+
+* **Z1 vs Z2** because "easy" has a ceiling and most amateurs exceed it;
+* **Z3 vs Z4** because steady/marathon work and true threshold work need
+different targets, and overshooting threshold costs recovery without adding
+adaptation (Bakken: aim at the lower end; *Sports Medicine* 2024).
+
+Bounds in `intensity.rs` are pace multiples of the athlete's own threshold plus
+HR fractions of their own HRmax, so the presets move with the athlete instead of
+with a population table.
+
+## 15. Things we chose not to build
 
 * **Generative "insights"** about a run. Athlete Intelligence-style summaries
   need a server, a model and a privacy budget, and they do not change the next

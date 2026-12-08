@@ -305,12 +305,37 @@ impl WorkoutPlayer {
 }
 
 /// Build the common session templates an athlete actually uses.
+///
+/// Every template is here because a source supports its shape, not because the
+/// list looked short:
+///
+/// * `easy`, `long` - the 75-80 % of volume that belongs below VT1
+///   (*Sports Medicine* 2024 Norwegian session models; Seiler 2010).
+/// * `tempo`, `threshold`, `cruise` - continuous or interval work at LT2. Cruise
+///   intervals (Daniels) break threshold work into 5-15 min reps with short
+///   recoveries so the same time is accumulated at the right intensity without
+///   the drift of a single long block.
+/// * `norwegian` - 4 × 4 min at 85-95 % HRmax with 3 min active recovery. This
+///   exact protocol produced larger VO2max gains than two sprint-interval
+///   protocols in well-trained men (Hov et al. 2023, *Scand J Med Sci Sports*).
+/// * `30_30` - Billat-style 30 s / 30 s at vVO2max: short reps keep the athlete
+///   at VO2max without accumulating the fatigue of long reps.
+/// * `hills` - strength endurance without the impact cost of track speed.
+/// * `fartlek`, `strides` - unstructured speed and neuromuscular work.
 pub fn template(name: &str, threshold_pace: f64) -> Workout {
     let p = |offset: f64| PaceTarget::new(threshold_pace + offset, 6.0);
     let label: &'static str = match name {
         "easy" => "easy",
+        "long" => "long",
         "tempo" => "tempo",
+        "threshold" => "threshold",
         "intervals" => "intervals",
+        "norwegian" | "4x4" => "norwegian",
+        "30_30" | "3030" => "30_30",
+        "cruise" => "cruise",
+        "hills" => "hills",
+        "fartlek" => "fartlek",
+        "strides" => "strides",
         _ => "freeform",
     };
     let mut w = Workout::new(label);
@@ -318,10 +343,20 @@ pub fn template(name: &str, threshold_pace: f64) -> Workout {
         "easy" => {
             w.push(Step { kind: StepKind::Work, target: StepTarget::Pace(p(60.0)), duration: StepDuration::Time(2400.0), label: "Zone 2 endurance" });
         }
+        "long" => {
+            w.push(Step { kind: StepKind::Work, target: StepTarget::Pace(p(55.0)), duration: StepDuration::Time(5400.0), label: "Long aerobic run" });
+        }
         "tempo" => {
             w.push(Step { kind: StepKind::Warmup, target: StepTarget::Free, duration: StepDuration::Time(600.0), label: "Easy warm up" });
             w.push(Step { kind: StepKind::Work, target: StepTarget::Pace(p(15.0)), duration: StepDuration::Time(1200.0), label: "Tempo block" });
             w.push(Step { kind: StepKind::Cooldown, target: StepTarget::Free, duration: StepDuration::Time(600.0), label: "Cool down" });
+        }
+        "threshold" => {
+            w.push(Step { kind: StepKind::Warmup, target: StepTarget::Free, duration: StepDuration::Time(600.0), label: "Easy warm up" });
+            w.push(Step::work(StepTarget::Pace(p(8.0)), StepDuration::Time(480.0), "4 min at threshold"));
+            w.push(Step::recover(StepDuration::Time(60.0), "60 s float"));
+            w.repeat(2, 4);
+            w.push(Step { kind: StepKind::Cooldown, target: StepTarget::Free, duration: StepDuration::Time(480.0), label: "Cool down" });
         }
         "intervals" => {
             w.push(Step { kind: StepKind::Warmup, target: StepTarget::Free, duration: StepDuration::Time(900.0), label: "Warm up with strides" });
@@ -329,6 +364,48 @@ pub fn template(name: &str, threshold_pace: f64) -> Workout {
             w.push(Step::recover(StepDuration::Time(90.0), "90 s jog"));
             w.repeat(2, 5);
             w.push(Step { kind: StepKind::Cooldown, target: StepTarget::Free, duration: StepDuration::Time(600.0), label: "Cool down" });
+        }
+        "norwegian" => {
+            w.push(Step { kind: StepKind::Warmup, target: StepTarget::Free, duration: StepDuration::Time(900.0), label: "Warm up 15 min" });
+            w.push(Step::work(StepTarget::Pace(p(-20.0)), StepDuration::Time(240.0), "4 min hard"));
+            w.push(Step::recover(StepDuration::Time(180.0), "3 min active recovery"));
+            w.repeat(2, 4);
+            w.push(Step { kind: StepKind::Cooldown, target: StepTarget::Free, duration: StepDuration::Time(600.0), label: "Cool down" });
+        }
+        "30_30" => {
+            w.push(Step { kind: StepKind::Warmup, target: StepTarget::Free, duration: StepDuration::Time(900.0), label: "Warm up 15 min" });
+            w.push(Step::work(StepTarget::Pace(p(-25.0)), StepDuration::Time(30.0), "30 s fast"));
+            w.push(Step::recover(StepDuration::Time(30.0), "30 s float"));
+            w.repeat(2, 12);
+            w.push(Step { kind: StepKind::Cooldown, target: StepTarget::Free, duration: StepDuration::Time(600.0), label: "Cool down" });
+        }
+        "cruise" => {
+            w.push(Step { kind: StepKind::Warmup, target: StepTarget::Free, duration: StepDuration::Time(900.0), label: "Warm up 15 min" });
+            w.push(Step::work(StepTarget::Pace(p(10.0)), StepDuration::Distance(1609.0), "1 mile at threshold"));
+            w.push(Step::recover(StepDuration::Time(60.0), "60 s jog"));
+            w.repeat(2, 5);
+            w.push(Step { kind: StepKind::Cooldown, target: StepTarget::Free, duration: StepDuration::Time(600.0), label: "Cool down" });
+        }
+        "hills" => {
+            w.push(Step { kind: StepKind::Warmup, target: StepTarget::Free, duration: StepDuration::Time(900.0), label: "Warm up 15 min" });
+            w.push(Step::work(StepTarget::Rpe(8), StepDuration::Time(60.0), "60 s uphill hard"));
+            w.push(Step::recover(StepDuration::Time(90.0), "jog down"));
+            w.repeat(2, 8);
+            w.push(Step { kind: StepKind::Cooldown, target: StepTarget::Free, duration: StepDuration::Time(600.0), label: "Cool down" });
+        }
+        "fartlek" => {
+            w.push(Step { kind: StepKind::Warmup, target: StepTarget::Free, duration: StepDuration::Time(600.0), label: "Easy warm up" });
+            w.push(Step::work(StepTarget::Rpe(7), StepDuration::Time(60.0), "60 s quick"));
+            w.push(Step::recover(StepDuration::Time(60.0), "60 s easy"));
+            w.repeat(2, 10);
+            w.push(Step { kind: StepKind::Cooldown, target: StepTarget::Free, duration: StepDuration::Time(600.0), label: "Cool down" });
+        }
+        "strides" => {
+            w.push(Step { kind: StepKind::Warmup, target: StepTarget::Free, duration: StepDuration::Time(600.0), label: "Easy run" });
+            w.push(Step::work(StepTarget::Rpe(8), StepDuration::Time(20.0), "20 s stride"));
+            w.push(Step::recover(StepDuration::Time(60.0), "60 s easy"));
+            w.repeat(2, 6);
+            w.push(Step { kind: StepKind::Cooldown, target: StepTarget::Free, duration: StepDuration::Time(300.0), label: "Easy finish" });
         }
         _ => {
             w.push(Step { kind: StepKind::Work, target: StepTarget::Free, duration: StepDuration::Open, label: "Free run" });
@@ -387,10 +464,33 @@ mod tests {
 
     #[test]
     fn templates_have_steps() {
-        for name in ["easy", "tempo", "intervals", "freeform"] {
+        for name in [
+            "easy", "long", "tempo", "threshold", "intervals", "norwegian", "30_30", "cruise",
+            "hills", "fartlek", "strides", "freeform",
+        ] {
             let w = template(name, 300.0);
             assert!(!w.is_empty(), "{name}");
+            assert!(w.len() <= MAX_STEPS, "{name} overflowed the step buffer");
         }
         assert_eq!(template("intervals", 300.0).len(), 1 + 1 + 1 + 2 * 4 + 1);
+        // 4 x 4 with warm-up and cool-down.
+        assert_eq!(template("norwegian", 300.0).len(), 1 + 2 * 4 + 1);
+        assert_eq!(template("30_30", 300.0).len(), 1 + 2 * 12 + 1);
+    }
+
+    #[test]
+    fn every_template_keeps_work_at_a_sane_pace() {
+        for name in ["tempo", "threshold", "intervals", "norwegian", "cruise"] {
+            let w = template(name, 300.0);
+            for i in 0..w.len() {
+                if let Some(StepTarget::Pace(p)) = w.get(i).map(|s| s.target) {
+                    assert!(
+                        p.pace_s_per_km > 200.0 && p.pace_s_per_km < 400.0,
+                        "{name} step {i} has pace {}",
+                        p.pace_s_per_km
+                    );
+                }
+            }
+        }
     }
 }

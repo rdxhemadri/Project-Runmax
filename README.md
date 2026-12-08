@@ -1,56 +1,132 @@
 # Runmax
 
-A lightweight running app with a **live voice coach**: it watches your pace
-against a target and tells you, in real time, how far off you are and what to do
-about it — the way a motorsport delta tells a driver where the lap is going.
+A lightweight running app with a **live voice coach** that behaves like a
+motorsport delta: it knows what the schedule says you should have covered by now,
+how much anaerobic reserve you have left, and it tells you — in seconds, out
+loud — whether to **push, hold, or ease**.
 
-* Rust engine, tiny Android shell, **2.2 MB APK**, **Android 7.0 (API 24)** and up.
+* Rust engine, tiny Android shell, **422 KB APK per ABI** (1.2 MB universal),
+  **Android 7.0 (API 24)** and up.
 * No Play Services, no analytics, no ads, **no INTERNET permission**: it cannot
   phone home because it cannot reach the network.
-* All the training analysis you would expect from a paid running subscription —
-  GAP, zones, Relative Effort, Fitness & Freshness, load, race predictions,
-  session-spike warnings — implemented from published sports science, offline.
-* Everything is tested: **77 Rust tests**, including end-to-end simulations of a
-  real 1 Hz GPS run.
+* The analysis features other apps put behind a subscription — GAP, zones,
+  Relative Effort, Fitness & Freshness, load flags, race predictions, VDOT paces
+  — implemented from published sports science, offline.
+* **106 Rust tests**, including end-to-end simulations of a real 1 Hz GPS run.
 
 ## Why this exists
 
-`com.strava_492.11.xapk` was reviewed in depth (see
-[`docs/01-strava-492.11-analysis.md`](docs/01-strava-492.11-analysis.md)). Two
-findings drove this project:
+`com.strava_492.11.xapk` was reviewed twice (see
+[`docs/01-strava-492.11-analysis.md`](docs/01-strava-492.11-analysis.md), which
+records the exact `aapt2` commands so every claim can be re-checked). Two
+findings shaped the project:
 
-1. Strava's audio is **event-triggered**: split summaries, lap calls, route
-   alerts and segment chimes — and it is switched off during structured
-   workouts. There is no continuous closed-loop pacing coach.
-2. Its analysis features are gated behind a subscription but are all
-   reproducible from physiology: GAP, zones, load, predictions. The paywall is a
-   product decision, not a technical boundary.
+1. Strava's live audio is **scripted to a workout step** (Runna-powered). It is
+   good, and it is not a control loop: there is no cumulative time delta against
+   a schedule, no anaerobic-reserve model, and the target never moves when the
+   athlete's remaining capacity changes.
+2. Its analytics are arithmetic, not data. GAP, Relative Effort, Fitness &
+   Freshness, best efforts and race predictions are all reproducible from
+   published formulas plus your own history. The paywall is a product decision.
 
-Runmax keeps the useful parts, drops the 176 MB of maps/social/telemetry, and
-adds the coach.
+Runmax keeps the useful parts, drops the 176 MB of maps/social/telemetry, and adds
+the control layer.
 
-## What the coach does
+## The coach
+
+### The delta
+
+Not "your pace is off right now" — that number swings ±10 s/km on consumer GPS.
+The coach compares **time against the schedule at the same distance**:
 
 | Situation | What you hear |
 |---|---|
-| Steady on target | nothing (a deadband of 8 s/km and a 12 s rate limit) |
-| 12 s/km slow, sustained 5 s | "12 seconds per k slow. Pick it up." |
-| 40 s/km slow | double beep, then "Far off. 40 seconds per k slow. Push hard now, target 5:00." |
+| On schedule | nothing |
+| 14 s behind, 3 km to go | "You are 14 seconds down on 4:30 pace. You need 4:24 from here." |
+| 8 s ahead | "You are 8 seconds up on 4:30 pace. Hold this." |
 | Drifting | "You are losing 4 seconds per k per minute. Push now." |
-| Hill | target switches to grade-adjusted pace, then "Climb ahead. Target pace is now 5:24 per k to hold effort." |
-| HR above the chosen zone for 20 s | "Heart rate 8 above zone 3. Ease off a little." |
-| Turnover 8 % below *your own* baseline | "Turnover is down 9 percent. Shorten your stride…" |
-| Each kilometre | "Kilometre 3 in 5:04, 4 seconds off the back." |
-| 500 m to go | "500 metres to go. On pace for 24:12." |
-| Interval ending | "3 seconds." → "Go." → next step with its target |
 
-Presets: `minimal` (splits + zone breaches only), `standard`, `coach`, `chatty`.
-Target modes: pace band, heart-rate zone, free run. Workouts: `easy`, `tempo`,
-`5 × 1 km`.
+### The six intensity zones
 
-The evidence behind every threshold (deadband size, persistence, HR lag,
-cadence policy, zone tables, ACWR caveat) is documented with sources in
-[`docs/03-coaching-science.md`](docs/03-coaching-science.md).
+| Zone | Preset | Pace vs threshold | %HRmax | What the coach enforces |
+|---|---|---|---|---|
+| 1 | Recovery | 1.28–1.45 × | 62–72 | stay easy |
+| 2 | Endurance | 1.16–1.30 × | 72–82 | **the ceiling most runners ignore** |
+| 3 | Steady | 1.07–1.17 × | 82–87 | marathon-ish effort |
+| 4 | Threshold | 0.98–1.08 × | 87–92 | aims at the *slow* end, deliberately |
+| 5 | VO2max | 0.90–1.00 × | 92–97 | 3–5 min reps |
+| 6 | Anaerobic | 0.80–0.92 × | 97+ | strides, hills, 800 m pace |
+
+Plus **any custom band you type in** (pace and/or HR), and an RPE target (Borg
+CR10) that is resolved to the pace band that effort costs *you*.
+
+### Zone discipline
+
+The most common real coaching intervention is not "go faster", it is "this is
+supposed to be easy". Separate from the pace loop, because on a hill "on target
+pace" and "in zone 2" are different questions:
+
+> "You are above Z2 Endurance at 168 bpm. Ease back to hold the zone."
+> "8 seconds per k inside Z2 Endurance. Slow down."
+
+### Adaptive pacing
+
+A finite anaerobic reserve **D′** is spent above critical speed and refills
+exponentially below it (τ ≈ 119/190/336 s by recovery intensity). The target
+moves within a bounded ±6 %:
+
+* reserve < 20 % with > 1 km to go → ease up to 3 %;
+* reserve > 60 % with < 600 m to go → a paid-for kick, up to 2 % faster;
+* currently > 4 % slower than goal → concede up to 4 %.
+
+Never more than 6 %: a coach that moves the target 20 % mid-run is flailing.
+
+### Everything else the coach says
+
+Splits with the delta · finish projections · hill mode (target switches to
+grade-adjusted pace) · HR-zone breaches with lag-aware phrasing · early-pace
+guard · fade detection · cadence relative to *your own* baseline (never "180") ·
+workout countdowns and auto-advance · goal marks.
+
+Presets: `minimal`, `standard`, `coach`, `chatty`. Targets: pace band, intensity
+zone, HR zone, RPE, free run.
+
+## Analysis (the paywalled tier, offline)
+
+Grade Adjusted Pace (effort + Minetti models) · 5/6/7-zone HR models (LTHR,
+%HRmax, custom) · pace zones anchored on threshold speed · Relative Effort ·
+Fitness & Freshness (CTL/ATL/TSB) · TRIMP and sRPE load · ACWR *shown as weak
+context* · session-spike flag (the 2025 BJSM rule, which outperforms ACWR) ·
+monotony and strain · CTL ramp rate · aerobic decoupling (Pa:HR) · critical
+speed and D′ from field efforts · Riegel and **VDOT** race equivalence · HRV
+readiness (7-day lnRMSSD vs 60-day baseline).
+
+## Workouts
+
+`easy` · `long` · `tempo` · `threshold` · `intervals` (5 × 1 km) ·
+`norwegian` (4 × 4 min, 3 min recovery) · `30_30` (12 × 30 s) · `cruise`
+(5 × 1 mile at threshold) · `hills` · `fartlek` · `strides` · `freeform`.
+
+Each shape exists because a study supports it — see
+[`docs/03-coaching-science.md`](docs/03-coaching-science.md) and
+[`docs/05-research-brief.md`](docs/05-research-brief.md), which also lists what
+was **rejected** and why (no AI summaries, no single-night "recovery score", no
+180 spm myth, no heat correction without a sensor).
+
+## Devices and size
+
+| Artefact | Size |
+|---|---|
+| Release APK, arm64-v8a | **422 KB** |
+| Release APK, armeabi-v7a | 332 KB |
+| Release APK, x86_64 | 478 KB |
+| Release APK, universal (all 3 ABIs) | 1.2 MB |
+| Debug APK, universal | 2.0 MB |
+| Strava XAPK, for comparison | 176.4 MB |
+
+`minSdk 24` (Android 7.0), `targetSdk 35`, arm64 + armv7 + x86_64. Permissions:
+fine location, foreground service, notifications, activity recognition, vibrate,
+wake lock, Bluetooth (for a chest strap). **No INTERNET.**
 
 ## Build
 
@@ -61,34 +137,43 @@ cd core && cargo test
 # 2. APK (needs JDK 17, Android SDK + NDK 27, Rust targets)
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 echo "sdk.dir=$ANDROID_HOME" > local.properties
-gradle assembleDebug
-# app/build/outputs/apk/debug/app-debug.apk
+gradle assembleRelease   # or assembleDebug
+# app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk
 ```
 
-Gradle invokes cargo for all three ABIs and copies `librunmax.so` into
-`jniLibs`; there is no manual step.
+Gradle invokes cargo for all three ABIs and copies `librunmax.so` into `jniLibs`;
+there is no manual step. Per-ABI splits are enabled, with a universal APK kept for
+sideloading.
 
 ## Layout
 
 ```
-core/runmax-engine/   pure Rust: filter, pace, zones, coach, workout, load,
-                      readiness, record (GPX/CSV), session (command protocol)
-core/runmax-jni/      JNI + C ABI bridge (3 entry points, one string protocol)
-app/                  Kotlin shell: Activity, foreground service, TTS, settings
-docs/                 artefact review, feature parity, coaching science, architecture
+core/runmax-engine/   pure Rust: filter, pace, zones, intensity, delta, coach,
+                      workout, load, readiness, vdot, record, session
+core/runmax-jni/      JNI + C ABI bridge (4 entry points, one string protocol)
+app/                  Kotlin shell: Activity, foreground service, TTS,
+                      BLE heart rate, settings
+docs/                 artefact review, feature parity, coaching science,
+                      architecture, research brief, performance & RE notes
 ```
 
 ## Status
 
-Working: recording with GNSS filtering and auto-pause, live coach with voice,
-structured workouts, GPX/CSV export, zone models, load/readiness maths, and the
-full Android build.
+Working: recording with GNSS filtering and auto-pause, the full coach (delta,
+six zones, adaptive target, zone discipline), 12 workouts, BLE heart-rate
+pairing, GPX/CSV export, zone models, load/readiness maths, VDOT paces, and the
+Android build including R8 release shrinking.
 
-Not yet: on-device history (best efforts, fitness trend), BLE heart-rate pair
-UI, barometric altitude, release signing, local segment matching. The APK was
-built and inspected but **not run on a physical device** in this environment —
-see the limitations section of
-[`docs/04-architecture.md`](docs/04-architecture.md).
+Not yet: on-device history (best efforts, PRs, fitness trend across sessions),
+barometric altitude wiring, local segment matching, release signing, localisation
+of cue strings.
+
+**Not verified:** the app was built and its manifest inspected, but it was **not
+run on a physical device or emulator** here. Permission dialogs, TTS output,
+location callbacks, the notification and BLE pairing are compiled, not observed.
+See the limitations section of
+[`docs/04-architecture.md`](docs/04-architecture.md) and
+[`docs/06-performance-and-re.md`](docs/06-performance-and-re.md).
 
 ## Licence
 

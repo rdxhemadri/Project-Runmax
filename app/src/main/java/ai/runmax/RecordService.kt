@@ -73,6 +73,7 @@ class RecordService : Service(), LocationListener, SensorEventListener {
     private lateinit var sensorManager: SensorManager
     private var stepSensor: Sensor? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var bleHr: BleHr? = null
     private var ticker: Handler? = null
     private var recording = false
     private var verboseBeepsOnly = false
@@ -86,6 +87,12 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         stepSensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+        // One strap, standard service, no sensor-framework dependency.
+        bleHr = BleHr(
+            this,
+            onBpm = { bpm -> engine.command("hr bpm:$bpm") },
+            onStatus = { msg -> Log.i(TAG, "hr: $msg") },
+        )
         Log.i(TAG, "engine ${engine.version}")
     }
 
@@ -123,6 +130,11 @@ class RecordService : Service(), LocationListener, SensorEventListener {
             if (cfg.goalMeters > 0) append(" goal:${cfg.goalMeters} goalpace:${cfg.goalPace}")
             append(" target:${cfg.targetPace} mode:$mode zone:${cfg.zone}")
             append(" verbosity:${cfg.verbosity}$workout")
+            // Intensity zone takes over the pace target when set; adaptive and
+            // delta callouts are separate switches so either can be turned off.
+            if (cfg.intensity in 1..6) append(" izone:${cfg.intensity}")
+            append(" adaptive:${if (cfg.adaptive) 1 else 0}")
+            append(" delta:${if (cfg.deltaCues) 1 else 0}")
         }
         val reply = engine.command(cmd)
         startedIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
@@ -136,6 +148,7 @@ class RecordService : Service(), LocationListener, SensorEventListener {
             sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
         }
         startTicker()
+        if (cfg.hrSource.isNotBlank()) bleHr?.connectAddress(cfg.hrSource)
     }
 
     @Suppress("MissingPermission")
@@ -315,6 +328,7 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         handleCues(reply.cues)
         speech.speak("Run stopped.")
         saveActivity()
+        bleHr?.disconnect()
         lm.removeUpdates(this)
         sensorManager.unregisterListener(this)
         ticker?.removeCallbacksAndMessages(null)
@@ -343,6 +357,7 @@ class RecordService : Service(), LocationListener, SensorEventListener {
     override fun onDestroy() {
         ticker?.removeCallbacksAndMessages(null)
         if (recording) stopRun()
+        bleHr?.disconnect()
         speech.shutdown()
         engine.close()
         super.onDestroy()

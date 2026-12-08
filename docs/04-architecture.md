@@ -7,6 +7,7 @@
 │  MainActivity.kt   framework views only, no AppCompat/Compose                     │
 │  RecordService.kt  foreground service: LocationManager + step sensor + ticker     │
 │  Speech.kt         TextToSpeech with navigation audio attributes, ToneGenerator    │
+│  BleHr.kt          standard 0x180D/0x2A37 strap reader, no dependency             │
 │  Engine.kt         ~90 lines: one JNI call, newline record parser                  │
 └───────────────────────────────────┬───────────────────────────────────────────────┘
                                     │  nativeCommand(handle, "fix t:… lat:… …")
@@ -22,6 +23,9 @@
 │    filter   GNSS gate, committed-datum distance, auto-pause                        │
 │    pace     speed-domain smoothing, grade, GAP (Minetti + effort), targets         │
 │    zones    5/6/7-zone HR, LTHR, pace zones, custom, time-in-zone                  │
+│    intensity  6 presets + custom bands, pace/HR/RPE, sub-threshold bias            │
+│    delta    cumulative schedule delta, D' reserve, adaptive target                │
+│    vdot     Daniels equations solved for E/M/T/I/R paces and equivalence           │
 │    coach    deadband + hysteresis + rate limit + hills + HR lag + trend + cadence  │
 │    workout  structured steps, repeats, countdowns, auto-advance                    │
 │    load     TRIMP, sRPE, CTL/ATL/TSB, ACWR, session spike, CS/D', Riegel          │
@@ -47,10 +51,13 @@ features without touching Kotlin. Cost: ~1 µs of parsing per command, at 1 Hz.
 
 | Artefact | Size |
 |---|---|
-| `librunmax.so` arm64-v8a | 343,592 B |
-| `librunmax.so` armeabi-v7a | 269,084 B |
-| `librunmax.so` x86_64 | 383,120 B |
-| APK, debug (all 3 ABIs) | **2.2 MB** on disk, 3.4 MB uncompressed |
+| `librunmax.so` arm64-v8a | 383,368 B |
+| `librunmax.so` armeabi-v7a | ~300 KB |
+| `librunmax.so` x86_64 | ~420 KB |
+| `classes.dex` (release, R8 full mode) | **64,624 B** |
+| Release APK, arm64-v8a | **422 KB** |
+| Release APK, universal (3 ABIs) | 1.2 MB |
+| Debug APK, universal | 2.0 MB |
 
 | Strava XAPK, for comparison | 176.4 MB |
 
@@ -149,10 +156,10 @@ either fails or the binary requires newer symbols.
   a 200 m regression window, which is adequate but noisier than a phone with a
   barometer. `RawFix::baro_alt_m` is already plumbed through for when the sensor
   is wired up.
-* **No BLE heart-rate pairing UI.** The engine consumes `hr` commands; the app
-  currently has no strap picker, so HR guidance works only with an external app
-  forwarding samples (or not at all). This is the largest missing piece for the
-  zone-coaching feature to be usable in practice.
+* **BLE heart-rate pairing is compiled, not tested.** `BleHr.kt` implements the
+  standard service and the u8/u16 flag byte correctly, and the UI picks from
+  devices already bonded in Android settings, but no strap was available here to
+  confirm pairing, reconnection or notification decoding on hardware.
 * **No on-device history.** The session keeps the current activity in memory and
   writes GPX on stop; best efforts, fitness history and readiness baselines need
   a small local store (planned: append-only binary journal).

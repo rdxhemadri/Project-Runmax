@@ -247,10 +247,19 @@ class MainActivity : Activity() {
         val hrZone = hud["hrzone"] ?: "0"
         val cad = hud["cad"]?.toDoubleOrNull() ?: 0.0
         val grade = hud["grade"]?.toDoubleOrNull() ?: 0.0
+        val zoneLabel = hud["zlabel"].orEmpty()
+        val sched = hud["sd"]?.toDoubleOrNull() ?: 0.0
+        val need = hud["reqpace"]?.toDoubleOrNull() ?: 0.0
         gridView.text = buildString {
             append("AVG  ${pace(avg)}    GAP  ${pace(gap)}\n")
             append("HR   ${hr.toInt()} bpm  Z$hrZone   CAD ${cad.toInt()}\n")
             append(String.format(Locale.US, "GRADE %+.1f%%", grade * 100))
+            if (zoneLabel.isNotEmpty()) append("\nZONE $zoneLabel")
+            if (sched != 0.0) {
+                val sign = if (sched > 0) "+" else "\u2212"
+                append(String.format(Locale.US, "\nSCHEDULE %s%.0f s", sign, Math.abs(sched)))
+                if (need > 0 && need < 900) append("   NEED ${pace(need)}")
+            }
         }
     }
 
@@ -285,7 +294,42 @@ class MainActivity : Activity() {
         val zones = field(box, "HR zones: nor5 / hr7 / lthr", cfg.preset)
         val mode = field(box, "Mode: pace / hr / free", cfg.mode)
         val verbosity = field(box, "Coach: 0 minimal, 1 standard, 2 coach, 3 chatty", cfg.verbosity.toString())
-        val workout = field(box, "Workout: none / easy / tempo / intervals", cfg.workout)
+        val workout = field(
+            box,
+            "Workout: none / easy / long / tempo / threshold / intervals / norwegian / 30_30 / cruise / hills / fartlek / strides",
+            cfg.workout,
+        )
+        val intensity = field(box, "Hold intensity zone 1-6 (0 = off)", cfg.intensity.toString())
+        val adaptive = field(box, "Adaptive pacing 1/0 (pace from D' and fade)", if (cfg.adaptive) "1" else "0")
+        val deltaCues = field(box, "Delta callouts 1/0 (every 2 min)", if (cfg.deltaCues) "1" else "0")
+
+        // Strap picker. Pairing happens in Android Settings; this only chooses
+        // among bonded devices, which needs no scan and no location permission.
+        var hrAddress = cfg.hrSource
+        val hrButton = Button(this)
+        hrButton.text = hrLabel(hrAddress)
+        hrButton.setOnClickListener {
+            val bonded = BleHr(this, {}).bondedDevices()
+            if (bonded.isEmpty()) {
+                AlertDialog.Builder(this)
+                    .setTitle("No paired devices")
+                    .setMessage(
+                        "Pair the chest strap in Android Settings → Bluetooth first, then pick it here.",
+                    )
+                    .setPositiveButton("OK", null)
+                    .show()
+                return@setOnClickListener
+            }
+            val labels = bonded.map { "${it.name ?: "Unknown"} — ${it.address}" }
+            AlertDialog.Builder(this)
+                .setTitle("Pick heart-rate strap")
+                .setItems((labels + "None").toTypedArray()) { _, which ->
+                    hrAddress = if (which >= bonded.size) "" else bonded[which].address
+                    hrButton.text = hrLabel(hrAddress)
+                }
+                .show()
+        }
+        box.addView(hrButton)
 
         AlertDialog.Builder(this)
             .setTitle("Athlete setup")
@@ -305,6 +349,10 @@ class MainActivity : Activity() {
                         mode = mode.text.toString().trim().ifEmpty { cfg.mode },
                         verbosity = verbosity.text.toString().toIntOrNull() ?: cfg.verbosity,
                         workout = workout.text.toString().trim().let { if (it == "none") "" else it },
+                        intensity = (intensity.text.toString().toIntOrNull() ?: 0).coerceIn(0, 6),
+                        adaptive = adaptive.text.toString().trim() != "0",
+                        deltaCues = deltaCues.text.toString().trim() != "0",
+                        hrSource = hrAddress,
                     ),
                 )
             }
@@ -347,10 +395,23 @@ class MainActivity : Activity() {
         ) {
             needed.add(Manifest.permission.POST_NOTIFICATIONS)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
         if (needed.isNotEmpty()) {
             requestPermissions(needed.toTypedArray(), 1)
         }
     }
+
+    private fun hrLabel(address: String): String =
+        if (address.isBlank()) {
+            "Heart-rate strap: none"
+        } else {
+            "Heart-rate strap: ${address.takeLast(8)}"
+        }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
