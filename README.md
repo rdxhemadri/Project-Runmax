@@ -5,14 +5,17 @@ motorsport delta: it knows what the schedule says you should have covered by now
 how much anaerobic reserve you have left, and it tells you — in seconds, out
 loud — whether to **push, hold, or ease**.
 
-* Rust engine, tiny Android shell, **454 KB APK per ABI** (1.2 MB universal),
+* Rust engine, tiny Android shell, **475 KB arm64 APK** (1.27 MB universal),
   **Android 7.0 (API 24)** and up.
 * No Play Services, no analytics, no ads, **no INTERNET permission**: it cannot
   phone home because it cannot reach the network.
 * The analysis features other apps put behind a subscription — GAP, zones,
   Relative Effort, Fitness & Freshness, load flags, race predictions, VDOT paces
   — implemented from published sports science, offline.
-* **119 Rust tests**, including end-to-end simulations of a real 1 Hz GPS run.
+* **135 Rust tests**, including end-to-end simulations of a real 1 Hz GPS run.
+* **48 sport types** with the correct display for each (min/km, min/100 m,
+  km/h), metric or imperial units, best efforts with cross-run PR deltas, power
+  curve and FTP, MET calories, and a grade-adjusted average in every summary.
 * **Works with no extra device.** With only a phone it estimates heart rate,
   zone and cadence from speed and grade (labelled `est`), and reports pace fade
   where a strap would report decoupling. A chest strap is optional: the app
@@ -99,8 +102,8 @@ zone, HR zone, RPE, free run.
 
 Grade Adjusted Pace (effort + Minetti models) · 5/6/7-zone HR models (LTHR,
 %HRmax, custom) · pace zones anchored on threshold speed · Relative Effort ·
-Fitness & Freshness (CTL/ATL/TSB) · TRIMP and sRPE load · ACWR *shown as weak
-context* · session-spike flag (the 2025 BJSM rule, which outperforms ACWR) ·
+Fitness & Freshness (CTL/ATL/TSB) · best efforts with cross-run PR deltas ·
+workout-step compliance · TRIMP and sRPE load · ACWR *shown as weak context* · session-spike flag (the 2025 BJSM rule, which outperforms ACWR) ·
 monotony and strain · CTL ramp rate · aerobic decoupling (Pa:HR) · critical
 speed and D′ from field efforts · Riegel and **VDOT** race equivalence · HRV
 readiness (7-day lnRMSSD vs 60-day baseline).
@@ -121,11 +124,11 @@ was **rejected** and why (no AI summaries, no single-night "recovery score", no
 
 | Artefact | Size |
 |---|---|
-| Release APK, arm64-v8a | **422 KB** |
-| Release APK, armeabi-v7a | 332 KB |
-| Release APK, x86_64 | 478 KB |
-| Release APK, universal (all 3 ABIs) | 1.2 MB |
-| Debug APK, universal | 2.0 MB |
+| Release APK, arm64-v8a | **475 KB** |
+| Release APK, armeabi-v7a | 374 KB |
+| Release APK, x86_64 | 537 KB |
+| Release APK, universal (all 3 ABIs) | 1.27 MB |
+| Debug APK, universal | 2.5 MB |
 | Strava XAPK, for comparison | 176.4 MB |
 
 `minSdk 24` (Android 7.0), `targetSdk 35`, arm64 + armv7 + x86_64. Permissions:
@@ -145,6 +148,11 @@ gradle assembleRelease   # or assembleDebug
 # app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk
 ```
 
+Install and on-phone checks: [`docs/08-install-and-codespaces.md`](docs/08-install-and-codespaces.md).
+A dev container (`.devcontainer/`) gives the same build in GitHub Codespaces,
+including `tools/dex/` for the APK analysis, so nothing has to be installed on
+the workstation.
+
 Gradle invokes cargo for all three ABIs and copies `librunmax.so` into `jniLibs`;
 there is no manual step. Per-ABI splits are enabled, with a universal APK kept for
 sideloading.
@@ -153,24 +161,27 @@ sideloading.
 
 ```
 core/runmax-engine/   pure Rust: filter, pace, zones, intensity, delta, coach,
-                      workout, load, readiness, vdot, record, session
+                      workout, load, readiness, vdot, record, session,
+                      sport, analysis (best efforts, power, calories)
 core/runmax-jni/      JNI + C ABI bridge (4 entry points, one string protocol)
 app/                  Kotlin shell: Activity, foreground service, TTS,
                       BLE heart rate, settings
 docs/                 artefact review, feature parity, coaching science,
                       architecture, research brief, performance & RE notes
+.devcontainer/        Codespaces machine + Android SDK/NDK setup
+tools/dex/            dependency-free DEX string/class reader (Python)
 ```
 
 ## Status
 
 Working: recording with GNSS filtering and auto-pause, the full coach (delta,
 six zones, adaptive target, zone discipline), 12 workouts, BLE heart-rate
-pairing, GPX/CSV export, zone models, load/readiness maths, VDOT paces, and the
-Android build including R8 release shrinking.
+pairing, GPX/CSV export, zone models, load/readiness maths, VDOT paces, best
+efforts with PR deltas across runs, and the Android build including R8 release
+shrinking.
 
-Not yet: on-device history (best efforts, PRs, fitness trend across sessions),
-barometric altitude wiring, local segment matching, release signing, localisation
-of cue strings.
+Not yet: segment matching and leaderboards (needs other athletes' data),
+barometric altitude wiring, release signing, localisation of cue strings.
 
 **Not verified:** the app was built and its manifest inspected, but it was **not
 run on a physical device or emulator** here. Permission dialogs, TTS output,

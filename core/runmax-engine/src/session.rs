@@ -21,6 +21,7 @@
 //! Responses are newline separated records:
 //! `cue|kind|sound|text`, `hud|key=value;key=value`, `summary|...`, `ok`, `err|...`.
 
+use crate::analysis;
 use crate::coach::{Coach, CoachConfig, CoachInput, Cue, Sound, TargetMode, Verbosity};
 use crate::delta::{self, DPrime};
 use crate::estimate;
@@ -29,9 +30,10 @@ use crate::intensity::{self, ZoneGoal};
 use crate::load::{relative_effort, Sex};
 use crate::pace::{GapModel, GradeEstimator, PaceSmoother, PaceTarget};
 use crate::record::{Activity, Sample, Summary};
+use crate::sport::{self, Sport};
 use crate::units;
 use crate::workout::{PlayerEvent, StepTarget, Workout, WorkoutPlayer};
-use crate::zones::{ZonePreset, ZoneTime, Zones};
+use crate::zones::{ZoneTime, Zones};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Athlete {
@@ -86,6 +88,17 @@ pub struct Hud {
     pub cadence_spm: f64,
     /// True when `cadence_spm` was estimated from speed, not counted.
     pub cadence_estimated: bool,
+    /// Sport key for this session, e.g. `TrailRun`.
+    pub sport: String,
+    /// Speed formatted for the sport and unit system (`5:12 /km`, `32.4 km/h`,
+    /// `1:48 /100m`). Empty for sports with no speed display.
+    pub pace_text: String,
+    /// Distance formatted for the unit system (`5.02 km`, `3.12 mi`).
+    pub dist_text: String,
+    /// Average speed in the same format as `pace_text`.
+    pub avg_text: String,
+    /// Grade-adjusted pace, same format.
+    pub gap_text: String,
     pub grade: f64,
     pub target_pace_s: f64,
     /// Positive = slower than target pace.
@@ -140,6 +153,10 @@ pub struct Session {
     dprime: DPrime,
     goal_m: f64,
     goal_pace_s: f64,
+    sport: Sport,
+    /// Previous total distance, so a distance-based workout step gets a delta
+    /// and not the whole run. NaN before the first fix.
+    last_dist_m: f64,
 }
 
 impl Default for Session {
@@ -198,7 +215,9 @@ impl Session {
             cs_mps,
             dprime: DPrime::new(athlete.d_prime_m),
             goal_m: f64::NAN,
+            sport: sport::RUN,
             goal_pace_s: f64::NAN,
+            last_dist_m: f64::NAN,
         }
     }
 
@@ -223,6 +242,7 @@ impl Session {
         self.paused = false;
         self.start_ms = t_ms;
         self.last_tick_ms = t_ms;
+        self.last_dist_m = f64::NAN;
         self.pending_cues.push(Cue::new(
             crate::coach::CueKind::Start,
             "Recording started.",
@@ -312,6 +332,18 @@ impl Session {
         self.coach.set_target(t);
     }
 
+    /// Change sport. Only the display and calorie model change: the recording
+    /// path is identical, and the samples already stored keep their own grades.
+    pub fn set_sport(&mut self, sp: Sport) {
+        self.sport = sp;
+        self.activity.sport = sp.key.to_string();
+        self.activity.name = format!("Runmax {}", sp.label);
+    }
+
+    pub fn sport(&self) -> Sport {
+        self.sport
+    }
+
     pub fn set_goal(&mut self, distance_m: f64, pace_s: f64) {
         self.goal_m = distance_m;
         self.goal_pace_s = pace_s;
@@ -365,9 +397,17 @@ impl Session {
                 grade,
             });
 
-            // Workout player first: its step cues outrank coach cues.
+            // Workout player first: its step cues outrank coach cues. It needs
+            // the distance covered since the last fix, not the running total,
+            // or every distance-based step completes on its first sample.
+            let step_dm = if self.last_dist_m.is_finite() {
+                (dist - self.last_dist_m).max(0.0)
+            } else {
+                0.0
+            };
+            self.last_dist_m = dist;
             if let Some(player) = self.workout.as_mut() {
-                let (events, step_cues) = player.advance(dt, clean.dist_m);
+                let (events, step_cues) = player.advance(dt, step_dm);
                 cues.extend(step_cues);
                 for e in events {
                     if let PlayerEvent::StepStarted { .. } = e {
@@ -622,45 +662,16 @@ impl Session {
             step_label,
             step_remaining_s: step_remaining,
             workout_name,
+            sport: self.sport.key.to_string(),
+            pace_text: units::fmt_metric(if speed.is_finite() { speed } else { 0.0 }, self.sport.metric, self.athlete.imperial),
+            dist_text: units::fmt_distance(dist, self.athlete.imperial),
+            avg_text: units::fmt_metric_pace(avg_pace, self.sport.metric, self.athlete.imperial),
+            gap_text: units::fmt_metric_pace(
+                crate::pace::grade_adjusted_pace(pace, grade, GapModel::Effort),
+                self.sport.metric,
+                self.athlete.imperial,
+            ),
         }
-    }
-
-    /// Display lines for the record screen, composed in Rust so the UI shell has
-    /// no formatting logic at all.
-    pub fn hud_lines(&self) -> Vec<(String, String)> {
-        let h = self.hud();
-        let imperial = self.athlete.imperial;
-        let pace_of = |p: f64| {
-            units::fmt_pace(if imperial {
-                units::sec_per_km_to_sec_per_mile(p)
-            } else {
-                p
-            })
-        };
-        let mut v = Vec::with_capacity(10);
-        v.push(("TIME".into(), units::fmt_clock(h.elapsed_s)));
-        v.push(("DIST".into(), units::fmt_distance(h.distance_m, imperial)));
-        v.push(("PACE".into(), pace_of(h.pace_s_per_km)));
-        v.push(("AVG".into(), pace_of(h.avg_pace_s_per_km)));
-        if h.target_pace_s.is_finite() {
-            let sign = if h.delta_s > 0.0 { "-" } else { "+" };
-            v.push((
-                "TARGET".into(),
-                format!("{} ({}{})", pace_of(h.target_pace_s), sign, h.delta_s.abs().round() as i64),
-            ));
-        }
-        if h.hr_bpm.is_finite() {
-            v.push((
-                "HR".into(),
-                format!("{:.0} Z{}", h.hr_bpm, h.hr_zone),
-            ));
-        }
-        if h.cadence_spm.is_finite() {
-            v.push(("CAD".into(), format!("{:.0}", h.cadence_spm)));
-        }
-        v.push(("GAP".into(), pace_of(h.gap_s_per_km)));
-        v.push(("GRADE".into(), format!("{:+.1}%", h.grade * 100.0)));
-        v
     }
 
     pub fn finish(&mut self) -> Summary {
@@ -771,6 +782,9 @@ impl Session {
                     }
                     if let Some(v) = f("cadence") {
                         self.athlete.cadence_target_spm = v;
+                    }
+                    if let Some(v) = kv.get("sport") {
+                        self.set_sport(sport::parse(v));
                     }
                     self.hr_zones = match kv.get("preset").copied() {
                         Some("hr7") => Zones::seven_hr(self.athlete.max_hr),
@@ -883,6 +897,102 @@ impl Session {
                         finite_or_zero(s.pace_fade_pct),
                         s.avg_cadence_spm
                     ));
+                    // Best efforts, power and GAP belong on the saved card, not
+                    // in a settings screen.
+                    let be = analysis::best_efforts(&self.activity.samples, &self.sport);
+                    let mut line = String::from("extras|");
+                    line.push_str(&format!(
+                        "sport={};gap={:.0};gstr={};dist={:.0};dstr={};astr={};elev={};",
+                        self.sport.key,
+                        s.avg_gap_s_per_km,
+                        units::fmt_metric_pace(
+                            s.avg_gap_s_per_km,
+                            self.sport.metric,
+                            self.athlete.imperial
+                        ),
+                        s.distance_m,
+                        units::fmt_distance(s.distance_m, self.athlete.imperial),
+                        units::fmt_metric_pace(
+                            s.avg_pace_s_per_km,
+                            self.sport.metric,
+                            self.athlete.imperial
+                        ),
+                        units::fmt_elevation(s.elevation_gain_m, self.athlete.imperial)
+                    ));
+                    for name in ["1_km", "1_mile", "5_km", "10_km"] {
+                        if let Some(e) = be.iter().find(|e| e.name.replace(' ', "_") == name) {
+                            line.push_str(&format!("{}={:.0};", name, e.time_s));
+                        }
+                    }
+                    let curve = analysis::power_curve(
+                        &self.activity.samples,
+                        &self.sport,
+                        self.athlete.weight_kg,
+                    );
+                    if self.sport.power && !curve.is_empty() {
+                        let ftp = analysis::ftp_from_curve(&curve);
+                        if ftp > 0.0 {
+                            line.push_str(&format!("ftp={:.0};", ftp));
+                        }
+                        // The 1 s entry is zero by design (a model cannot
+                        // resolve one second), so peak is the max of the curve.
+                        let peak = curve.iter().map(|(_, w)| *w).fold(0.0, f64::max);
+                        line.push_str(&format!("peak={:.0};", peak));
+                    }
+                    // Structured-workout analysis: how many work steps held
+                    // their pace band. This is the post-workout half of the
+                    // workout feature, the half a subscription usually hides.
+                    if let Some(p) = &self.workout {
+                        let r = analysis::workout_compliance(p.workout(), p.results());
+                        if r.work_steps > 0 {
+                            line.push_str(&format!(
+                                "wsteps={};wontarget={};wpct={:.0};",
+                                r.work_steps, r.on_target, r.compliance_pct
+                            ));
+                        }
+                    }
+                    line.push('\n');
+                    out.push_str(&line);
+                }
+                "best" => {
+                    // Best efforts from the current recording, so the phone can
+                    // show PRs without a server.
+                    let be = analysis::best_efforts(&self.activity.samples, &self.sport);
+                    out.push_str("best|");
+                    if be.is_empty() {
+                        out.push_str("none=1");
+                    }
+                    for (i, e) in be.iter().enumerate() {
+                        if i > 0 {
+                            out.push(';');
+                        }
+                        out.push_str(&format!(
+                            "{}={:.0}",
+                            e.name.replace(' ', "_"),
+                            e.time_s
+                        ));
+                    }
+                    out.push('\n');
+                }
+                "power" => {
+                    let curve = analysis::power_curve(
+                        &self.activity.samples,
+                        &self.sport,
+                        self.athlete.weight_kg,
+                    );
+                    out.push_str("power|");
+                    if !self.sport.power || curve.is_empty() {
+                        out.push_str("none=1");
+                    } else {
+                        for (i, (d, w)) in curve.iter().enumerate() {
+                            if i > 0 {
+                                out.push(';');
+                            }
+                            out.push_str(&format!("p{}={:.0}", *d as u64, w));
+                        }
+                        out.push_str(&format!(";ftp={:.0}", analysis::ftp_from_curve(&curve)));
+                    }
+                    out.push('\n');
                 }
                 "report" => {
                     // Fitness trend from caller-stored daily load, oldest day
@@ -1014,6 +1124,11 @@ impl Session {
         s.push_str(&format!("hrzone={};", h.hr_zone));
         s.push_str(&format!("cad={:.0};", finite_or_zero(h.cadence_spm)));
         s.push_str(&format!("cadest={};", h.cadence_estimated as u8));
+        s.push_str(&format!("sport={};", h.sport));
+        s.push_str(&format!("pstr={};", h.pace_text));
+        s.push_str(&format!("dstr={};", h.dist_text));
+        s.push_str(&format!("astr={};", h.avg_text));
+        s.push_str(&format!("gstr={};", h.gap_text));
         s.push_str(&format!("grade={:.3};", h.grade));
         s.push_str(&format!("target={:.0};", finite_or_zero(h.target_pace_s)));
         s.push_str(&format!("delta={:.0};", finite_or_zero(h.delta_s)));
@@ -1056,21 +1171,44 @@ fn zone_csv(z: &Zones) -> String {
     s
 }
 
-/// Preset helper for the settings screen.
-pub fn preset_zone_summary(preset: ZonePreset, max_hr: f64, threshold_pace: f64) -> String {
-    let z = match preset {
-        ZonePreset::Norwegian5 => Zones::norwegian_hr(max_hr),
-        ZonePreset::SevenHr => Zones::seven_hr(max_hr),
-        ZonePreset::Lthr5 => Zones::lthr5(max_hr * 0.89),
-        ZonePreset::Pace6 => Zones::pace6(threshold_pace),
-        ZonePreset::Custom => Zones::norwegian_hr(max_hr),
-    };
-    zone_csv(&z)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sport_changes_units_and_display() {
+        let mut s = Session::new(Athlete::default());
+        s.command("config sport:Ride");
+        assert_eq!(s.sport().key, "Ride");
+        s.start(0);
+        // 10 m/s is ~0.00009 deg of latitude per second.
+        for i in 0..60 {
+            s.on_fix(fix(i * 1000, 51.0 + i as f64 * 0.00009, 10.0));
+        }
+        let h = s.hud();
+        assert!(h.pace_text.contains("km/h"), "{}", h.pace_text);
+        assert_eq!(h.sport, "Ride");
+        // A ride has no meaningful min/km target line.
+        assert!(h.gap_text.contains("km/h"));
+    }
+
+    #[test]
+    fn stop_reports_best_efforts_from_phone_only_data() {
+        let mut s = Session::new(Athlete::default());
+        s.command("config sport:Run");
+        s.start(0);
+        // 4 m/s is ~0.000036 deg per second; 400 s covers 1.6 km.
+        for i in 0..=400 {
+            s.on_fix(fix(i * 1000, 51.0 + i as f64 * 0.000036, 4.0));
+        }
+        let out = s.command("stop");
+        let extras = out.lines().find(|l| l.starts_with("extras|")).unwrap_or("");
+        assert!(extras.contains("sport=Run;"), "{extras}");
+        assert!(extras.contains("1_km="), "{extras}");
+        let best = s.command("best");
+        assert!(best.starts_with("best|"), "{best}");
+        assert!(best.contains("1_km="), "{best}");
+    }
 
     fn fix(t: i64, lat: f64, spd: f64) -> RawFix {
         let mut f = RawFix::new(t, lat, 0.0);
@@ -1094,16 +1232,6 @@ mod tests {
         assert!(h.distance_m > 80.0, "{}", h.distance_m);
         assert!(h.elapsed_s > 100.0);
         assert!(h.pace_s_per_km.is_finite());
-    }
-
-    #[test]
-    fn hud_lines_are_rust_formatted() {
-        let mut s = Session::new(Athlete::default());
-        s.start(0);
-        s.on_fix(fix(1000, 51.0, 3.0));
-        let lines = s.hud_lines();
-        assert!(lines.iter().any(|(k, _)| k == "TIME"));
-        assert!(lines.iter().any(|(k, _)| k == "DIST"));
     }
 
     #[test]
@@ -1196,6 +1324,21 @@ mod tests {
     }
 
     #[test]
+    fn stop_reports_workout_compliance() {
+        let mut s = Session::new(Athlete::default());
+        s.command("config pace:300; start t:0 workout:intervals");
+        // 900 s warm-up, then a 1 km rep at 4 m/s: the first work step is
+        // complete by 1150 s.
+        for i in 0..=1300 {
+            s.on_fix(fix(i * 1000, 51.0 + i as f64 * 0.000036, 4.0));
+        }
+        let out = s.command("stop");
+        let extras = out.lines().find(|l| l.starts_with("extras|")).unwrap_or("");
+        assert!(extras.contains("wsteps="), "{extras}");
+        assert!(extras.contains("wpct="), "{extras}");
+    }
+
+    #[test]
     fn encode_cues_is_newline_records() {
         let cues = vec![Cue::new(crate::coach::CueKind::Split, "Kilometre 1", Sound::Speech)];
         let s = encode_cues(&cues);
@@ -1203,3 +1346,4 @@ mod tests {
         assert_eq!(s.lines().count(), 1);
     }
 }
+

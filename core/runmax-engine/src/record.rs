@@ -49,6 +49,10 @@ pub struct Summary {
     /// This is the phone-only stand-in: without a strap the app cannot separate
     /// drift from fade, but it can still show that the pace fell.
     pub pace_fade_pct: f64,
+    /// Average **grade-adjusted** pace: the flat pace that would have cost the
+    /// same work, seconds per km. Equal changes of elevation no longer make a
+    /// hilly run look slow.
+    pub avg_gap_s_per_km: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -124,20 +128,26 @@ impl Activity {
             avg_hr: if hr_n > 0.0 { hr_sum / hr_n } else { 0.0 },
             max_hr: max_hr_seen,
             elevation_gain_m: gain,
-            calories: if weight_kg > 0.0 {
-                // ~1 kcal per kg per km, adjusted by a crude HR factor.
-                let hr_factor = if max_hr > 0.0 && max_hr_seen > 0.0 {
-                    (max_hr_seen / max_hr).clamp(0.6, 1.05)
+            calories: {
+                // ACSM MET equation, with the sport's own MET value and an
+                // intensity scale from the observed heart rate when there is
+                // one. Without a strap the sport default is used unchanged,
+                // which is what a phone-only app can defend.
+                let sp = crate::sport::parse(&self.sport);
+                let met = if max_hr > 0.0 && hr_n > 0.0 {
+                    let rel = (hr_sum / hr_n / max_hr).clamp(0.5, 1.0);
+                    // 0.75 of max HR is roughly the moderate effort the table
+                    // is indexed on.
+                    sp.met * (rel / 0.75).clamp(0.6, 1.6)
                 } else {
-                    0.9
+                    sp.met
                 };
-                dist / 1000.0 * weight_kg * hr_factor
-            } else {
-                0.0
+                crate::analysis::met_calories(met, weight_kg, moving)
             },
             avg_cadence_spm: if cad_n > 0.0 { cad_sum / cad_n } else { 0.0 },
             decoupling_pct: self.decoupling_pct(),
             pace_fade_pct: self.pace_fade_pct(),
+            avg_gap_s_per_km: self.avg_gap_pace(moving),
         };
 
         // Splits at every kilometre plus the final partial.
@@ -233,6 +243,30 @@ impl Activity {
             return f64::NAN;
         }
         (r1 - r2) / r1 * 100.0
+    }
+
+    /// Average grade-adjusted pace, seconds per km.
+    ///
+    /// Each sample covers `ds * factor(grade)` metres of *flat-equivalent*
+    /// distance, so the flat pace is elapsed time over that distance. Summing
+    /// factors per sample rather than averaging paces keeps short fast splits
+    /// from dominating the result.
+    fn avg_gap_pace(&self, moving_s: f64) -> f64 {
+        if self.samples.len() < 2 || moving_s <= 0.0 {
+            return 0.0;
+        }
+        let mut flat_m = 0.0;
+        for i in 1..self.samples.len() {
+            let ds = self.samples[i].dist_m - self.samples[i - 1].dist_m;
+            if ds > 0.0 && ds < 200.0 {
+                flat_m += ds * crate::pace::effort_factor(self.samples[i].grade);
+            }
+        }
+        if flat_m > 10.0 {
+            moving_s / (flat_m / 1000.0)
+        } else {
+            0.0
+        }
     }
 
     /// True when decoupling exceeds the 5 % coaching threshold.
@@ -420,6 +454,13 @@ mod tests {
         assert!((a.splits[0].elapsed_s - 334.0).abs() < 5.0);
         assert!(a.summary.calories > 100.0);
         assert!((a.summary.avg_hr - 150.0).abs() < 1e-6);
+        // Flat track: GAP must equal the real pace.
+        assert!(
+            (a.summary.avg_gap_s_per_km - a.summary.avg_pace_s_per_km).abs() < 1.0,
+            "{} vs {}",
+            a.summary.avg_gap_s_per_km,
+            a.summary.avg_pace_s_per_km
+        );
     }
 
     #[test]

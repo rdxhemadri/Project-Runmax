@@ -139,6 +139,14 @@ pub enum PlayerEvent {
     WorkoutCompleted,
 }
 
+/// One completed step, kept so the app can analyse the workout afterwards.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StepResult {
+    pub index: usize,
+    pub time_s: f64,
+    pub distance_m: f64,
+}
+
 #[derive(Debug)]
 pub struct WorkoutPlayer {
     workout: Workout,
@@ -149,6 +157,7 @@ pub struct WorkoutPlayer {
     finished: bool,
     warned_3s: bool,
     warned_1s: bool,
+    results: Vec<StepResult>,
 }
 
 impl WorkoutPlayer {
@@ -162,7 +171,13 @@ impl WorkoutPlayer {
             finished: workout.is_empty(),
             warned_3s: false,
             warned_1s: false,
+            results: Vec::new(),
         }
+    }
+
+    /// Steps completed so far, in order, with their actual time and distance.
+    pub fn results(&self) -> &[StepResult] {
+        &self.results
     }
 
     pub fn workout(&self) -> &Workout {
@@ -250,6 +265,11 @@ impl WorkoutPlayer {
 
         if done {
             events.push(PlayerEvent::StepCompleted { index: self.index });
+            self.results.push(StepResult {
+                index: self.index,
+                time_s: self.step_elapsed_s,
+                distance_m: self.step_distance_m,
+            });
             self.index += 1;
             self.step_elapsed_s = 0.0;
             self.step_distance_m = 0.0;

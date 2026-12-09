@@ -31,11 +31,12 @@ designed, not yet coded · **no** = deliberately excluded (reason given).
 | Training load (TRIMP + sRPE) | shipped | Banister + Foster |
 | ACWR | shipped, flagged as weak | surfaced with a caveat + better session-spike rule |
 | Session distance spike flag | shipped | BJSM 2025 rule (>10 % of 30-day longest run) |
-| Best efforts / PRs | next | needs persistent activity history |
-| Power / pace curve | next | needs history |
+| Best efforts / PRs | shipped | current run in `analysis::best_efforts`; cross-run PR delta on the saved card, stored per sport in `Prefs` |
+| Power / pace curve | shipped (current run) | 5 s – 60 min from a model; a historical curve needs saved curves |
 | Race predictions | shipped (library) | Riegel + critical speed / D′ |
 | **VDOT training paces (E/M/T/I/R) from any race** | shipped | `vdot.rs`, equations not a table; `paces dist:… time:…` |
 | **Race-time equivalence from VDOT** | shipped | bisection on the same equations |
+| **Workout step analysis (target vs actual)** | shipped | `analysis::workout_compliance`; pace steps inside their band, shown on the saved card |
 | **Aerobic decoupling (Pa:HR)** | shipped | `Activity::decoupling_pct`, 5 % coaching threshold |
 | **CTL ramp rate flag (>8 points/week)** | shipped | `FitnessModel::ramp_rate_per_week`; shown on the Fitness screen from saved runs |
 | **Estimated HR / zone without a strap** | shipped | `estimate.rs`: Daniels VO2 + Swain %HRR; labelled "est" in the HUD |
@@ -85,7 +86,8 @@ designed, not yet coded · **no** = deliberately excluded (reason given).
 | Feature | Runmax |
 |---|---|
 | Feed, kudos, comments, clubs, challenges, group events | no | needs a backend and a moderation surface |
-| Segments + Live Segments + Local Legends | next | local GPX-defined segments can be matched offline; leaderboards need a server |
+| Segments + Live Segments + Local Legends | no | leaderboards, KOM/QOM and Local Legends need a server with other athletes' data; a local GPX segment matcher would be a new subsystem, not a formula |
+| Route builder, community routes, heatmaps | no | need Strava's aggregate activity dataset |
 | Beacon / live location sharing | no | safety-relevant; doing it badly is worse than not doing it |
 | Heatmaps, suggested routes, 3-D flyover | no | server/data product |
 

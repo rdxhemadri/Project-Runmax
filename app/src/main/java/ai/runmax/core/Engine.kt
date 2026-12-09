@@ -14,6 +14,8 @@ data class EngineReply(
     val cues: List<Cue> = emptyList(),
     val hud: Hud = emptyMap(),
     val summary: Map<String, String> = emptyMap(),
+    /** Best efforts, GAP, FTP and sport for the saved card. */
+    val extras: Map<String, String> = emptyMap(),
     val errors: List<String> = emptyList(),
 )
 
@@ -45,6 +47,7 @@ class Engine : AutoCloseable {
         var cues = mutableListOf<Cue>()
         var hud: Hud = emptyMap()
         var summary: Map<String, String> = emptyMap()
+        var extras: Map<String, String> = emptyMap()
         val errors = mutableListOf<String>()
 
         for (line in raw.lineSequence()) {
@@ -57,11 +60,12 @@ class Engine : AutoCloseable {
                 }
                 "hud" -> if (parts.size >= 2) hud = parsePairs(parts[1])
                 "summary" -> if (parts.size >= 2) summary = parsePairs(parts[1])
+                "extras" -> if (parts.size >= 2) extras = parsePairs(parts[1])
                 "err" -> errors.add(if (parts.size >= 2) parts[1] else "unknown error")
                 else -> Unit
             }
         }
-        return EngineReply(cues, hud, summary, errors)
+        return EngineReply(cues, hud, summary, extras, errors)
     }
 
     private fun parsePairs(blob: String): Map<String, String> {

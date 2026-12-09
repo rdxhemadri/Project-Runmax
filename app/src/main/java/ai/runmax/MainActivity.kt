@@ -206,20 +206,57 @@ class MainActivity : Activity() {
         if (!running && RunmaxBus.summary.isNotEmpty()) {
             val s = RunmaxBus.summary
             statusView.text = "RUNMAX · SAVED"
-            coachView.text = String.format(
-                Locale.US,
-                "%.2f km in %s · avg %s /km · %s kcal",
-                (s["dist"]?.toDoubleOrNull() ?: 0.0) / 1000.0,
-                clock(s["time"]?.toDoubleOrNull() ?: 0.0),
-                pace(s["pace"]?.toDoubleOrNull() ?: 0.0),
-                s["cal"]?.toDoubleOrNull()?.toInt() ?: 0,
-            )
+            val ex = RunmaxBus.extras
+            val sport = ex["sport"] ?: "Run"
+            val distText = ex["dstr"]
+                ?: String.format(Locale.US, "%.2f km", (s["dist"]?.toDoubleOrNull() ?: 0.0) / 1000.0)
+            val avgText = ex["astr"]?.takeIf { it.isNotBlank() && !it.startsWith("--") }
+                ?: pace(s["pace"]?.toDoubleOrNull() ?: 0.0)
+            coachView.text = buildString {
+                if (sport != "Run") append(sport).append(" · ")
+                append(distText).append(" in ").append(clock(s["time"]?.toDoubleOrNull() ?: 0.0))
+                append(" · avg ").append(avgText)
+                append(" · ").append(s["cal"]?.toDoubleOrNull()?.toInt() ?: 0).append(" kcal")
+                val gstr = ex["gstr"].orEmpty()
+                if (gstr.isNotEmpty() && !gstr.startsWith("--")) {
+                    append(" · GAP ").append(gstr)
+                }
+            }
             primaryButton.text = "START"
             stopButton.isEnabled = false
             val decoup = s["decoup"]?.toDoubleOrNull() ?: 0.0
             val fade = s["fade"]?.toDoubleOrNull() ?: 0.0
             val cad = s["cad"]?.toDoubleOrNull() ?: 0.0
             gridView.text = buildString {
+                // Best efforts and estimated power, all from the phone alone.
+                val best = listOf(
+                    "1_km" to "1 km",
+                    "1_mile" to "1 mi",
+                    "5_km" to "5 km",
+                    "10_km" to "10 km",
+                )
+                val bestLines = best.mapNotNull { (k, label) ->
+                    ex[k]?.toDoubleOrNull()?.let { label to it }
+                }
+                if (bestLines.isNotEmpty()) {
+                    append("BEST  ")
+                    append(bestLines.joinToString("  ") { "${it.first} ${clock(it.second)}" })
+                    append("\n")
+                }
+                if ((ex["ftp"]?.toDoubleOrNull() ?: 0.0) > 0.0) {
+                    append(String.format(Locale.US, "POWER  FTP ~%.0f W (est)\n", ex["ftp"]!!.toDouble()))
+                }
+                val prs = RunmaxBus.prDeltas
+                if (prs.isNotEmpty()) {
+                    append("PR  ")
+                    append(prs.entries.joinToString("  ") { (k, v) -> "$k -${v.toInt()} s" })
+                    append("\n")
+                }
+                val wSteps = ex["wsteps"]?.toIntOrNull() ?: 0
+                if (wSteps > 0) {
+                    append("WORKOUT  ${ex["wontarget"]}/${ex["wsteps"]} on target")
+                    append(" (${ex["wpct"]}%)\n")
+                }
                 if (cad > 0) append(String.format(Locale.US, "CAD  %.0f spm\n", cad))
                 if (decoup > 0) {
                     append(
@@ -247,18 +284,21 @@ class MainActivity : Activity() {
         val paceSec = hud["pace"]?.toDoubleOrNull() ?: 0.0
         val target = hud["target"]?.toDoubleOrNull() ?: 0.0
         val delta = hud["delta"]?.toDoubleOrNull() ?: 0.0
+        val pstr = hud["pstr"].orEmpty()
+        // Pace only makes sense for pace sports; a ride shows km/h instead.
+        val isPaceSport = pstr.contains("/km") || pstr.contains("/mi")
         timeView.text = clock(hud["elapsed"]?.toDoubleOrNull() ?: 0.0)
-        paceView.text = if (paceSec > 0) pace(paceSec) else "--:--"
-        distView.text = String.format(
+        paceView.text = pstr.ifEmpty { if (paceSec > 0) pace(paceSec) else "--:--" }
+        distView.text = hud["dstr"] ?: String.format(
             Locale.US, "%.2f km", (hud["dist"]?.toDoubleOrNull() ?: 0.0) / 1000.0,
         )
 
-        if (target > 0) {
+        if (target > 0 && isPaceSport) {
             val sign = if (delta > 0) "-" else "+"
             targetView.text = "TARGET ${pace(target)}   ${sign}${Math.abs(delta).toInt()} s/km"
             targetView.setTextColor(if (Math.abs(delta) <= 8) GOOD else ACCENT)
         } else {
-            targetView.text = "FREE RUN"
+            targetView.text = "FREE"
             targetView.setTextColor(MUTED)
         }
 
@@ -277,8 +317,12 @@ class MainActivity : Activity() {
         val zoneLabel = hud["zlabel"].orEmpty()
         val sched = hud["sd"]?.toDoubleOrNull() ?: 0.0
         val need = hud["reqpace"]?.toDoubleOrNull() ?: 0.0
+        val astr = hud["astr"].orEmpty()
+        val gstr = hud["gstr"].orEmpty()
         gridView.text = buildString {
-            append("AVG  ${pace(avg)}    GAP  ${pace(gap)}\n")
+            append("AVG  ${astr.ifEmpty { pace(avg) }}")
+            if (gstr.isNotEmpty() && !gstr.startsWith("--")) append("    GAP  $gstr")
+            append("\n")
             append("HR   ${hr.toInt()}${if (hrEst) " est" else ""} bpm  Z$hrZone")
             append("   CAD ${cad.toInt()}${if (cadEst) " est" else ""}\n")
             append(String.format(Locale.US, "GRADE %+.1f%%", grade * 100))
@@ -312,6 +356,12 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(8))
         }
+        val sport = field(
+            box,
+            "Sport (Run, TrailRun, Ride, Swim, Hike, Rowing, WeightTraining, Yoga…)",
+            cfg.sport,
+        )
+        val units = field(box, "Units: km or mi", if (cfg.imperial) "mi" else "km")
         val maxHr = field(box, "Max heart rate", cfg.maxHr.toString())
         val restHr = field(box, "Resting heart rate", cfg.restHr.toString())
         val threshold = field(box, "Threshold pace (mm:ss)", formatPace(cfg.thresholdPace))
@@ -427,6 +477,9 @@ class MainActivity : Activity() {
                         adaptive = adaptive.text.toString().trim() != "0",
                         deltaCues = deltaCues.text.toString().trim() != "0",
                         hrSource = hrAddress,
+                        sport = sport.text.toString().trim().ifEmpty { cfg.sport },
+                        imperial = units.text.toString().trim()
+                            .lowercase(Locale.US).startsWith("mi"),
                     ),
                 )
             }
@@ -546,6 +599,44 @@ class MainActivity : Activity() {
             },
         )
         box.addView(fitnessView)
+
+        section("LAST RUN: BEST EFFORTS")
+        val ex = RunmaxBus.extras
+        val efforts = listOf(
+            "1_km" to "1 km",
+            "1_mile" to "1 mile",
+            "5_km" to "5 km",
+            "10_km" to "10 km",
+        ).mapNotNull { (k, label) ->
+            ex[k]?.toDoubleOrNull()?.let { Triple(k, label, it) }
+        }
+        val prs = RunmaxBus.prDeltas
+        box.addView(body(
+            if (efforts.isEmpty()) {
+                "No finished run in this session. Finish one and its best efforts appear here."
+            } else {
+                efforts.joinToString("\n") { (key, label, sec) ->
+                    val delta = prs[key]
+                    String.format(
+                        Locale.US,
+                        "%-8s %s%s",
+                        label,
+                        clock(sec),
+                        if (delta != null) "   PR -${delta.toInt()} s" else "",
+                    )
+                }
+            },
+        ))
+        val ftp = ex["ftp"]?.toDoubleOrNull() ?: 0.0
+        if (ftp > 0.0) {
+            section("POWER (estimated from speed and grade)")
+            box.addView(body(String.format(Locale.US, "FTP ~%.0f W\nPeak ~%.0f W", ftp, ex["peak"]?.toDoubleOrNull() ?: 0.0)))
+            box.addView(TextView(this).apply {
+                text = "A model, not a meter. Use a power meter for measured watts."
+                setTextColor(MUTED)
+                textSize = 12f
+            })
+        }
 
         section("LAST RUN")
         val s = RunmaxBus.summary

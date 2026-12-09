@@ -54,6 +54,7 @@ pub enum ZonePreset {
     SevenHr,
     Lthr5,
     Pace6,
+    Power5,
     Custom,
 }
 
@@ -67,6 +68,7 @@ const NAMES_HR7: [&str; 7] = [
     "VO2max",
     "Sprint",
 ];
+const NAMES_POWER5: [&str; 5] = ["Active recovery", "Endurance", "Tempo", "Threshold", "VO2max"];
 const NAMES_PACE6: [&str; 6] = [
     "Recovery",
     "Endurance",
@@ -139,6 +141,24 @@ impl Zones {
             z.push(NAMES_PACE6[i], v * f);
         }
         z.push(NAMES_PACE6[5], 12.0); // 12 m/s ceiling: sprint territory
+        z
+    }
+
+    /// 5 power zones from FTP (Coggan's classic bands: 55/75/90/105/120 %).
+    ///
+    /// Power zones are the one scale where "zone 4" has a fixed, agreed
+    /// meaning, because they are anchored on a measured threshold rather than
+    /// on a percentage of an unmeasured maximum.
+    pub fn power5(ftp_watts: f64) -> Self {
+        let mut z = Self::empty(ZoneKind::Power, ZonePreset::Power5);
+        let ftp = if ftp_watts.is_finite() && ftp_watts > 0.0 {
+            ftp_watts
+        } else {
+            250.0
+        };
+        for (i, pct) in [0.55, 0.75, 0.90, 1.05, 1.20].iter().enumerate() {
+            z.push(NAMES_POWER5[i], ftp * pct);
+        }
         z
     }
 
@@ -330,6 +350,16 @@ mod tests {
         let z = Zones::lthr5(170.0);
         assert_eq!(z.zone_of(170.0 - 0.1), 4);
         assert!((z.bounds(4).unwrap().1 - 170.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn power_zones_anchor_on_ftp() {
+        let z = Zones::power5(250.0);
+        assert_eq!(z.count(), 5);
+        assert_eq!(z.zone_of(200.0), 3);
+        assert_eq!(z.zone_of(250.0), 4);
+        assert_eq!(z.zone_of(400.0), 5);
+        assert_eq!(z.bounds(1), Some((0.0, 137.5)));
     }
 
     #[test]

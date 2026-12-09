@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_cmp)]
 
+pub mod analysis;
 pub mod coach;
 pub mod delta;
 pub mod estimate;
@@ -28,11 +29,13 @@ pub mod pace;
 pub mod readiness;
 pub mod record;
 pub mod session;
+pub mod sport;
 pub mod units;
 pub mod vdot;
 pub mod workout;
 pub mod zones;
 
+pub use analysis::{best_efforts, power_curve, BestEffort, WorkoutReport};
 pub use coach::{Coach, CoachConfig, CoachInput, Cue, CueKind, Sound, TargetMode, Verbosity};
 pub use delta::{PaceDelta, DPrime};
 pub use estimate::{estimated_cadence, estimated_hr, vdot_from_threshold_pace};
@@ -43,8 +46,11 @@ pub use pace::{GapModel, GradeEstimator, PaceSmoother, PaceTarget};
 pub use readiness::{readiness, HrvDay, Readiness, ReadinessBand};
 pub use record::{Activity, Sample, Split, Summary};
 pub use session::{Athlete, Hud, Session};
+pub use sport::{Metric, Sport};
 pub use vdot::TrainingPaces;
-pub use workout::{template, Step, StepDuration, StepKind, StepTarget, Workout, WorkoutPlayer};
+pub use workout::{
+    template, Step, StepDuration, StepKind, StepResult, StepTarget, Workout, WorkoutPlayer,
+};
 pub use zones::{Zone, ZonePreset, ZoneTime, Zones};
 
 /// Engine version, surfaced to the app so a log line says which build produced

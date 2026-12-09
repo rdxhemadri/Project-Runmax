@@ -37,6 +37,9 @@ object RunmaxBus {
     @Volatile var paused: Boolean = false
     @Volatile var lastCue: String = ""
     @Volatile var summary: Map<String, String> = emptyMap()
+    @Volatile var extras: Map<String, String> = emptyMap()
+    /** Improvements over stored PRs for the last run, seconds by distance. */
+    @Volatile var prDeltas: Map<String, Double> = emptyMap()
 
     var listener: ((Hud) -> Unit)? = null
 
@@ -125,6 +128,7 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         val cmd = buildString {
             append("config maxhr:${cfg.maxHr} resthr:${cfg.restHr} pace:${cfg.thresholdPace}")
             append(" weight:${cfg.weight} sex:${cfg.sex} preset:${cfg.preset}")
+            append(" sport:${cfg.sport}")
             append(" imperial:${if (cfg.imperial) 1 else 0} cadence:${cfg.cadence}")
             append("; start t:${System.currentTimeMillis()}")
             if (cfg.goalMeters > 0) append(" goal:${cfg.goalMeters} goalpace:${cfg.goalPace}")
@@ -328,6 +332,9 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         recording = false
         RunmaxBus.running = false
         RunmaxBus.summary = reply.summary
+        RunmaxBus.extras = reply.extras
+        val sportKey = reply.extras["sport"] ?: "Run"
+        RunmaxBus.prDeltas = Prefs.recordBestEfforts(this, sportKey, reply.extras)
         handleCues(reply.cues)
         speech.speak("Run stopped.")
         // One tiny record per run powers the fitness trend; no database.

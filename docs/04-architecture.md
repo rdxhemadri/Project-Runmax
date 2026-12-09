@@ -51,13 +51,13 @@ features without touching Kotlin. Cost: ~1 µs of parsing per command, at 1 Hz.
 
 | Artefact | Size |
 |---|---|
-| `librunmax.so` arm64-v8a | 383,368 B |
-| `librunmax.so` armeabi-v7a | ~300 KB |
-| `librunmax.so` x86_64 | ~420 KB |
-| `classes.dex` (release, R8 full mode) | **64,624 B** |
-| Release APK, arm64-v8a | **422 KB** |
-| Release APK, universal (3 ABIs) | 1.2 MB |
-| Debug APK, universal | 2.0 MB |
+| `librunmax.so` arm64-v8a | 410,664 B |
+| `librunmax.so` armeabi-v7a | 309,556 B |
+| `librunmax.so` x86_64 | 472,584 B |
+| `classes.dex` (release, R8 full mode) | **84,624 B** |
+| Release APK, arm64-v8a | **475 KB** |
+| Release APK, universal (3 ABIs) | 1.27 MB |
+| Debug APK, universal | 2.5 MB |
 
 | Strava XAPK, for comparison | 176.4 MB |
 
@@ -100,7 +100,7 @@ available in this environment. The claim here is architectural, not measured.
 ## 5. Test strategy
 
 ```
-cargo test                      # 68 unit tests + 8 end-to-end field simulations
+cargo test                      # 126 unit tests + 8 field simulations + 1 C-ABI
 cargo build --target aarch64-linux-android --release
 gradle assembleDebug            # compiles Kotlin, packages the .so, signs debug APK
 ```

@@ -35,11 +35,15 @@ data class RunConfig(
     val deltaCues: Boolean = true,
     /** Bonded BLE heart-rate strap address, empty for none. */
     val hrSource: String = "",
+    /** Sport key: Run, TrailRun, Ride, Swim, Hike, WeightTraining, ... */
+    val sport: String = "Run",
 )
 
 object Prefs {
     private const val FILE = "runmax"
     private const val KEY_HIST = "hist"
+    private const val KEY_PRS = "prs"
+    private val EFFORT_KEYS = listOf("1_km", "1_mile", "5_km", "10_km")
     private lateinit var sp: SharedPreferences
 
     fun init(context: Context) {
@@ -71,6 +75,7 @@ object Prefs {
             adaptive = sp.getBoolean("adaptive", d.adaptive),
             deltaCues = sp.getBoolean("delta_cues", d.deltaCues),
             hrSource = sp.getString("hr_source", d.hrSource) ?: d.hrSource,
+            sport = sp.getString("sport", d.sport) ?: d.sport,
         )
     }
 
@@ -118,6 +123,40 @@ object Prefs {
         return (days - 1 downTo 0).map { back -> map[today - back] ?: 0.0 }
     }
 
+    /**
+     * Compare this run's best efforts with the stored PRs and keep the faster
+     * ones. Returns the improvements in seconds (positive = a new PR).
+     *
+     * Keyed by `sport:distance` so a ride's 20 km never overwrites a run's
+     * 5 km. The whole store is a few hundred bytes of text.
+     */
+    fun recordBestEfforts(context: Context, sport: String, extras: Map<String, String>): Map<String, Double> {
+        init(context)
+        val prs = HashMap<String, Double>()
+        sp.getString(KEY_PRS, "")?.split(',')?.forEach { item ->
+            val parts = item.split('=')
+            if (parts.size == 2) {
+                val t = parts[1].toDoubleOrNull()
+                if (t != null && t > 0.0) prs[parts[0]] = t
+            }
+        }
+        val deltas = HashMap<String, Double>()
+        for (key in EFFORT_KEYS) {
+            val time = extras[key]?.toDoubleOrNull() ?: continue
+            if (time <= 0.0) continue
+            val id = "$sport:$key"
+            val previous = prs[id]
+            if (previous == null || time < previous) {
+                if (previous != null) deltas[key] = previous - time
+                prs[id] = time
+            }
+        }
+        sp.edit()
+            .putString(KEY_PRS, prs.entries.joinToString(",") { "${it.key}=${it.value}" })
+            .apply()
+        return deltas
+    }
+
     fun save(context: Context, c: RunConfig) {
         init(context)
         sp.edit()
@@ -140,6 +179,7 @@ object Prefs {
             .putBoolean("adaptive", c.adaptive)
             .putBoolean("delta_cues", c.deltaCues)
             .putString("hr_source", c.hrSource)
+            .putString("sport", c.sport)
             .apply()
     }
 }
