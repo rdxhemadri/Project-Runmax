@@ -29,6 +29,10 @@ if [ ! -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
   rm -rf "$tmp"
 fi
 
+# sdkmanager writes into $SDK as this user. Without this, the sudo mkdir above
+# leaves the tree owned by root and every install fails with "permission denied".
+sudo chown -R "$(id -u):$(id -g)" "$SDK"
+
 export PATH="$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$PATH"
 yes | sdkmanager --licenses >/dev/null || true
 sdkmanager --install \
@@ -41,7 +45,11 @@ sdkmanager --install \
 echo "sdk.dir=$SDK" > local.properties
 
 # --- Rust Android targets -------------------------------------------------
-rustup target add "${TARGETS[@]}"
+# The rust feature installs these too (targets option in devcontainer.json).
+# This is the fallback for a container built with an older config.
+for target in "${TARGETS[@]}"; do
+  rustup target add "$target"
+done
 
 # --- Optional: jadx for Java-level decompilation --------------------------
 if ! command -v jadx >/dev/null 2>&1; then

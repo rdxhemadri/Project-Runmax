@@ -76,35 +76,55 @@ The repository contains a dev container:
 tools/dex/                        the DEX reader used for the APK analysis
 ```
 
-Open the repo on GitHub, press **Code → Codespaces → Create codespace on main**.
-The first start runs `setup.sh` (about 2–4 GB of downloads, 5–10 minutes). After
-that:
+### Start the codespace
+
+1. Sign in to GitHub as `rdxhemadri`.
+2. Open `https://github.com/rdxhemadri/Project-Runmax`.
+3. Check that the file list shows `.devcontainer/`. That proves the push worked.
+4. Click the green **Code** button, then the **Codespaces** tab.
+5. Click **Create codespace on main**.
+6. Wait. The banner goes from *Setting up container* to *Running post-create
+   command*. The first start downloads about 3–4 GB and takes 5–10 minutes.
+7. Stop at the prompt if GitHub asks for a payment method. Codespaces needs a
+   billing method on the account, even on the free plan.
+
+The machine is 2 cores, 8 GB RAM, 32 GB disk. That is the default and the
+cheapest type.
+
+### Run the two checks
+
+In the Codespaces terminal:
 
 ```bash
-cd core && cargo test          # 135 tests, no Android tools needed
-./gradlew assembleDebug        # builds Rust for 3 ABIs and the APK
+cd /workspaces/Project-Runmax
+cd core && cargo test            # expect: 135 passed
+cd .. && ./gradlew assembleDebug # expect: BUILD SUCCESSFUL
+ls -l app/build/outputs/apk/debug/app-universal-debug.apk
 ```
 
-The container uses the 4-core / 32 GB machine type. A 2-core machine can build
-`core` but the Gradle + NDK build is slow.
+The second command builds `librunmax.so` for three ABIs with the NDK, then
+packages the APK. It needs no phone.
 
-### What is needed from you
+### When one check fails
 
-I cannot create the Codespace for you, because it lives in your GitHub account.
-I need:
+Copy the last 50 lines of the terminal text and send them here. Send these
+files with it if you can: `.devcontainer/setup.sh`, the start of the build log
+(the lines about `sdkmanager`).
 
-1. **The repository on GitHub.** A remote for this folder, or the URL of an
-   existing empty repo. `git remote -v` shows nothing today.
-2. **A push.** The current work is uncommitted, so the container would start
-   from the old tree. Say the word and I will commit and push.
-3. **Codespaces enabled** for the account, with permission to create a
-   codespace on that repo. The free monthly quota (120 core-hours on the free
-   plan) is enough for review and test work.
+### Stop and delete the codespace
 
-Nothing needs to be installed on this machine. The container installs its own
-JDK 17, Android SDK 35, NDK 27.0.12077973 and the three Rust Android targets.
-Your APK signing key must **not** go in the repo; keep it local or in a Codespaces
-secret.
+1. Open `https://github.com/codespaces`.
+2. Click **Stop** on the codespace to stop the clock.
+3. Click **Delete** when you no longer need it. The free plan has 120 core-hours
+   and 15 GB-month of storage; a stopped codespace still uses storage.
+
+### Options
+
+- **A patch without a codespace.** The Rust tests need no Android tools, so
+  `cd core && cargo test` works on any machine with Rust 1.75 or newer.
+- **Wireless phone.** `adb connect <phone-ip>:5555` from the codespace does not
+  work, because the phone is not on the same network. Use a local build for
+  that.
 
 ### Reverse engineering in the container
 
@@ -127,3 +147,9 @@ No device or emulator is attached to this machine, so the UI paths in section 2
 are compiled and unit-tested but not seen on a screen. The Codespace has the
 same limit unless the phone is connected over `adb connect` (wireless debugging)
 or an emulator is added to the container.
+
+The dev container itself has not been built yet: this machine has no Docker
+daemon and the GitHub token here has no Codespaces permission. The versions in
+`setup.sh` were checked against Google's SDK repository, and the build was run
+here with the same JDK 17, SDK 35, build-tools 34.0.0 and NDK 27.0.12077973.
+The first real container start is yours.

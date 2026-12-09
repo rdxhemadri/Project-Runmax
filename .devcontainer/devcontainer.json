@@ -8,12 +8,13 @@
     },
     "ghcr.io/devcontainers/features/rust:1": {
       "version": "stable",
-      "profile": "minimal"
+      "profile": "minimal",
+      "targets": "aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android"
     }
   },
   "postCreateCommand": "bash .devcontainer/setup.sh",
   "hostRequirements": {
-    "cpus": 4,
+    "cpus": 2,
     "storage": "32gb"
   },
   "customizations": {
@@ -27,6 +28,7 @@
   },
   "remoteEnv": {
     "ANDROID_HOME": "/usr/local/lib/android/sdk",
-    "ANDROID_SDK_ROOT": "/usr/local/lib/android/sdk"
+    "ANDROID_SDK_ROOT": "/usr/local/lib/android/sdk",
+    "PATH": "${containerEnv:PATH}:/usr/local/lib/android/sdk/cmdline-tools/latest/bin:/usr/local/lib/android/sdk/platform-tools"
   }
 }
