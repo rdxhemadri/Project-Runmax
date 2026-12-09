@@ -14,9 +14,11 @@
     <!-- Cadence comes from the hardware step counter; no body sensors needed. -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- Heart-rate strap. Scan is not used (the strap is picked from bonded
-         devices), so it is declared neverForLocation; CONNECT is required from
-         API 31 and the legacy pair covers Android 7-11. -->
+    <!-- Heart-rate strap. The app scans for straps, so it needs SCAN on API 31+
+         and location (already above) on Android 7-11 where a BLE scan is gated
+         behind location. neverForLocation is correct: scan results are used to
+         pick a strap address only, never to derive location. CONNECT is required
+         from API 31, and the legacy pair covers Android 7-11. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission
         android:name="android.permission.BLUETOOTH_ADMIN"

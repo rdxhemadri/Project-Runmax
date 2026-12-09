@@ -23,6 +23,7 @@
 
 use crate::coach::{Coach, CoachConfig, CoachInput, Cue, Sound, TargetMode, Verbosity};
 use crate::delta::{self, DPrime};
+use crate::estimate;
 use crate::filter::{FilterConfig, RawFix, TrackFilter};
 use crate::intensity::{self, ZoneGoal};
 use crate::load::{relative_effort, Sex};
@@ -78,9 +79,13 @@ pub struct Hud {
     pub avg_pace_s_per_km: f64,
     pub gap_s_per_km: f64,
     pub hr_bpm: f64,
+    /// True when `hr_bpm` came from the pace/grade model, not a strap.
+    pub hr_estimated: bool,
     pub hr_zone: u8,
     pub pace_zone: u8,
     pub cadence_spm: f64,
+    /// True when `cadence_spm` was estimated from speed, not counted.
+    pub cadence_estimated: bool,
     pub grade: f64,
     pub target_pace_s: f64,
     /// Positive = slower than target pace.
@@ -118,6 +123,9 @@ pub struct Session {
     start_ms: i64,
     last_tick_ms: i64,
     last_hr: f64,
+    last_est_hr: f64,
+    sim_hr: bool,
+    vdot: f64,
     last_cadence: f64,
     last_steps: Option<(u64, i64)>,
     cadence_window: [(u64, i64); 6],
@@ -174,6 +182,9 @@ impl Session {
             start_ms: 0,
             last_tick_ms: 0,
             last_hr: f64::NAN,
+            last_est_hr: f64::NAN,
+            sim_hr: true,
+            vdot: estimate::vdot_from_threshold_pace(athlete.threshold_pace_s),
             last_cadence: f64::NAN,
             last_steps: None,
             cadence_window: [(0, 0); 6],
@@ -383,6 +394,19 @@ impl Session {
             if let Some(cue) = self.coach.tick(&input, dt) {
                 cues.push(cue);
             }
+            // No strap: model the heart rate the current work usually costs.
+            // It is display-only; the coach keeps using pace and the summary
+            // keeps real-HR fields empty so `est` can never leak into a PR.
+            if self.sim_hr && !self.last_hr.is_finite() {
+                self.last_est_hr = estimate::estimated_hr(
+                    speed,
+                    grade,
+                    self.vdot,
+                    self.athlete.max_hr,
+                    self.athlete.rest_hr,
+                    (clean.t_ms - self.start_ms) as f64 / 1000.0,
+                );
+            }
             self.last_tick_ms = clean.t_ms;
 
             // Time in zone, from HR when available, else pace.
@@ -423,6 +447,16 @@ impl Session {
         };
         if let Some(cue) = self.coach.tick(&input, dt) {
             cues.push(cue);
+        }
+        if self.sim_hr && !self.last_hr.is_finite() {
+            self.last_est_hr = estimate::estimated_hr(
+                speed,
+                self.grade.current(),
+                self.vdot,
+                self.athlete.max_hr,
+                self.athlete.rest_hr,
+                (t_ms - self.start_ms) as f64 / 1000.0,
+            );
         }
         if self.last_hr.is_finite() {
             self.zone_time.add(self.hr_zones.zone_of(self.last_hr), dt);
@@ -523,6 +557,20 @@ impl Session {
             self.goal_pace_s,
             pace,
         );
+        let real_hr = self.last_hr;
+        let est_hr = if self.sim_hr && !real_hr.is_finite() {
+            self.last_est_hr
+        } else {
+            f64::NAN
+        };
+        let shown_hr = if real_hr.is_finite() { real_hr } else { est_hr };
+        let hr_estimated = !real_hr.is_finite() && est_hr.is_finite();
+        let shown_cad = if self.last_cadence.is_finite() {
+            self.last_cadence
+        } else {
+            estimate::estimated_cadence(speed)
+        };
+        let cadence_estimated = !self.last_cadence.is_finite() && shown_cad.is_finite();
         let (step_label, step_remaining, workout_name) = match &self.workout {
             Some(p) => (
                 p.current().map(|s| s.label.to_string()).unwrap_or_default(),
@@ -548,14 +596,16 @@ impl Session {
             } else {
                 pace
             },
-            hr_bpm: self.last_hr,
-            hr_zone: if self.last_hr.is_finite() {
-                self.hr_zones.zone_of(self.last_hr)
+            hr_bpm: shown_hr,
+            hr_estimated,
+            hr_zone: if shown_hr.is_finite() {
+                self.hr_zones.zone_of(shown_hr)
             } else {
                 0
             },
             pace_zone: self.pace_zones.zone_of(pace),
-            cadence_spm: self.last_cadence,
+            cadence_spm: shown_cad,
+            cadence_estimated,
             grade,
             target_pace_s: target,
             delta_s: delta,
@@ -702,6 +752,13 @@ impl Session {
                     }
                     if let Some(v) = f("pace") {
                         self.athlete.threshold_pace_s = v;
+                        self.vdot = estimate::vdot_from_threshold_pace(v);
+                    }
+                    if let Some(v) = f("hrest") {
+                        self.sim_hr = v > 0.5;
+                        if !self.sim_hr {
+                            self.last_est_hr = f64::NAN;
+                        }
                     }
                     if let Some(v) = f("weight") {
                         self.athlete.weight_kg = v;
@@ -814,14 +871,43 @@ impl Session {
                 "stop" => {
                     let s = self.finish();
                     out.push_str(&format!(
-                        "summary|dist={:.0};time={:.0};pace={:.0};hr={:.0};elev={:.0};cal={:.0};effort={:.0}\n",
+                        "summary|dist={:.0};time={:.0};pace={:.0};hr={:.0};elev={:.0};cal={:.0};effort={:.0};decoup={:.1};fade={:.1};cad={:.0}\n",
                         s.distance_m,
                         s.moving_s,
                         s.avg_pace_s_per_km,
                         s.avg_hr,
                         s.elevation_gain_m,
                         s.calories,
-                        self.relative_effort()
+                        self.relative_effort(),
+                        finite_or_zero(s.decoupling_pct),
+                        finite_or_zero(s.pace_fade_pct),
+                        s.avg_cadence_spm
+                    ));
+                }
+                "report" => {
+                    // Fitness trend from caller-stored daily load, oldest day
+                    // first: `report hist:12,0,0,35,...`. The engine holds no
+                    // history of its own (no filesystem, by design), so the
+                    // shell stores the few numbers and asks for the maths.
+                    let mut model = crate::load::FitnessModel::new();
+                    if let Some(h) = kv.get("hist") {
+                        for day in h.split(',') {
+                            if let Ok(v) = day.trim().parse::<f64>() {
+                                model.add_day(v);
+                            }
+                        }
+                    }
+                    out.push_str(&format!(
+                        "fitness|ctl={:.1};atl={:.1};tsb={:.1};ramp={:.1};acwr={:.2};mono={:.2};days={}\n",
+                        model.ctl(),
+                        model.atl(),
+                        model.tsb(),
+                        finite_or_zero(model.ramp_rate_per_week()),
+                        finite_or_zero(model.acwr()),
+                        finite_or_zero(model.monotony()),
+                        kv.get("hist")
+                            .map(|h| h.split(',').filter(|d| !d.trim().is_empty()).count())
+                            .unwrap_or(0)
                     ));
                 }
                 "status" => {
@@ -874,9 +960,20 @@ impl Session {
                     out.push_str("ok\n");
                 }
                 "paces" => {
-                    let d = f("dist").unwrap_or(5000.0);
-                    let t = f("time").unwrap_or(1200.0);
-                    let p = crate::vdot::TrainingPaces::from_race(d, t);
+                    // A race result if given, else the athlete's threshold pace
+                    // (LT2 is by definition a ~60 min effort), so the screen
+                    // works with the one number every runner already knows.
+                    let p = match (f("dist"), f("time")) {
+                        (Some(d), Some(t)) if d > 0.0 && t > 0.0 => {
+                            crate::vdot::TrainingPaces::from_race(d, t)
+                        }
+                        _ => {
+                            let tp = f("pace").unwrap_or(self.athlete.threshold_pace_s);
+                            crate::vdot::TrainingPaces::from_vdot(
+                                estimate::vdot_from_threshold_pace(tp),
+                            )
+                        }
+                    };
                     out.push_str(&format!(
                         "paces|vdot={:.1};easy={:.0}-{:.0};marathon={:.0}-{:.0};threshold={:.0}-{:.0};interval={:.0}-{:.0};repetition={:.0}-{:.0}\n",
                         p.vdot, p.easy.0, p.easy.1, p.marathon.0, p.marathon.1,
@@ -913,8 +1010,10 @@ impl Session {
         s.push_str(&format!("avg={:.0};", finite_or_zero(h.avg_pace_s_per_km)));
         s.push_str(&format!("gap={:.0};", finite_or_zero(h.gap_s_per_km)));
         s.push_str(&format!("hr={:.0};", finite_or_zero(h.hr_bpm)));
+        s.push_str(&format!("hrest={};", h.hr_estimated as u8));
         s.push_str(&format!("hrzone={};", h.hr_zone));
         s.push_str(&format!("cad={:.0};", finite_or_zero(h.cadence_spm)));
+        s.push_str(&format!("cadest={};", h.cadence_estimated as u8));
         s.push_str(&format!("grade={:.3};", h.grade));
         s.push_str(&format!("target={:.0};", finite_or_zero(h.target_pace_s)));
         s.push_str(&format!("delta={:.0};", finite_or_zero(h.delta_s)));
@@ -1035,6 +1134,65 @@ mod tests {
         let mut s = Session::new(Athlete::default());
         s.command("config pace:300; start t:0 goal:5000 goalpace:300 workout:intervals");
         assert!(s.hud().step_label.len() > 0 || s.is_running());
+    }
+
+    #[test]
+    fn no_strap_estimates_hr_and_cadence() {
+        let mut s = Session::new(Athlete::default());
+        s.start(0);
+        let mut lat = 51.0;
+        for i in 1..=30 {
+            lat += 0.00009;
+            s.on_fix(fix(i * 1000, lat, 3.0));
+        }
+        let h = s.hud();
+        assert!(h.hr_bpm > 60.0 && h.hr_bpm < 190.0, "{}", h.hr_bpm);
+        assert!(h.hr_estimated);
+        assert!(h.cadence_spm > 140.0 && h.cadence_spm < 205.0, "{}", h.cadence_spm);
+        assert!(h.cadence_estimated);
+        assert!(h.hr_zone > 0);
+    }
+
+    #[test]
+    fn estimating_hr_can_be_switched_off() {
+        let mut s = Session::new(Athlete::default());
+        s.command("config hrest:0");
+        s.start(0);
+        s.on_fix(fix(1000, 51.0, 3.0));
+        assert!(s.hud().hr_bpm.is_nan());
+    }
+
+    #[test]
+    fn paces_can_come_from_threshold_pace_alone() {
+        let mut s = Session::new(Athlete::default());
+        let r = s.command("paces pace:300");
+        assert!(r.contains("paces|vdot=40"), "{r}");
+        assert!(r.contains("threshold="));
+    }
+
+    #[test]
+    fn report_builds_a_fitness_trend_from_daily_load() {
+        let mut s = Session::new(Athlete::default());
+        let hist = "10,0,0,40,0,0,30,0,0,45,0,0,35,0,0,0,20,0,0,30,0,0,40,0,0,25,0,0";
+        let r = s.command(&format!("report hist:{hist}"));
+        assert!(r.contains("fitness|ctl="), "{r}");
+        assert!(r.contains("ramp="), "{r}");
+        assert!(r.contains("acwr="), "{r}");
+    }
+
+    #[test]
+    fn summary_reports_decoupling_and_fade() {
+        let mut s = Session::new(Athlete::default());
+        s.start(0);
+        let mut lat = 51.0;
+        for i in 1..=200 {
+            lat += 0.00009;
+            s.on_fix(fix(i * 1000, lat, 3.0));
+        }
+        let r = s.command("stop");
+        assert!(r.contains("summary|"), "{r}");
+        assert!(r.contains("decoup="), "{r}");
+        assert!(r.contains("fade="), "{r}");
     }
 
     #[test]

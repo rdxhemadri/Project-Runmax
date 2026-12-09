@@ -5,14 +5,18 @@ motorsport delta: it knows what the schedule says you should have covered by now
 how much anaerobic reserve you have left, and it tells you — in seconds, out
 loud — whether to **push, hold, or ease**.
 
-* Rust engine, tiny Android shell, **422 KB APK per ABI** (1.2 MB universal),
+* Rust engine, tiny Android shell, **454 KB APK per ABI** (1.2 MB universal),
   **Android 7.0 (API 24)** and up.
 * No Play Services, no analytics, no ads, **no INTERNET permission**: it cannot
   phone home because it cannot reach the network.
 * The analysis features other apps put behind a subscription — GAP, zones,
   Relative Effort, Fitness & Freshness, load flags, race predictions, VDOT paces
   — implemented from published sports science, offline.
-* **106 Rust tests**, including end-to-end simulations of a real 1 Hz GPS run.
+* **119 Rust tests**, including end-to-end simulations of a real 1 Hz GPS run.
+* **Works with no extra device.** With only a phone it estimates heart rate,
+  zone and cadence from speed and grade (labelled `est`), and reports pace fade
+  where a strap would report decoupling. A chest strap is optional: the app
+  scans for one and uses it the moment it connects.
 
 ## Why this exists
 

@@ -19,6 +19,7 @@
 
 pub mod coach;
 pub mod delta;
+pub mod estimate;
 pub mod filter;
 pub mod geo;
 pub mod intensity;
@@ -34,6 +35,7 @@ pub mod zones;
 
 pub use coach::{Coach, CoachConfig, CoachInput, Cue, CueKind, Sound, TargetMode, Verbosity};
 pub use delta::{PaceDelta, DPrime};
+pub use estimate::{estimated_cadence, estimated_hr, vdot_from_threshold_pace};
 pub use filter::{CleanFix, FilterConfig, MotionState, RawFix, TrackFilter};
 pub use intensity::{IntensityPreset, ZoneGoal};
 pub use load::{critical_speed, riegel, FitnessModel, Sex};

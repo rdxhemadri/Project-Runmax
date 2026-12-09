@@ -257,6 +257,40 @@ reproduce the table within a few seconds without carrying it.
 Caveats stated in the UI: VDOT assumes a maximal, well-paced effort, and a time
 trial inside a training week underestimates fitness.
 
+## 12b. Phone-only mode: what a phone can infer, and what it must not claim
+
+Most runners have no strap and no watch. A phone still knows speed, grade, step
+count and time, so it can support a useful estimate of the *work* being done,
+and it must label it as an estimate. `estimate.rs` implements this chain:
+
+1. **Oxygen cost** — Daniels' running equation with ACSM's uphill term:
+   `VO2 = −4.60 + 0.182258·S + 0.000104·S² + 0.9·S·G`, S in m/min, G downhill
+   clamped to zero (the equations do not model negative grade).
+2. **Fraction of VO2max** — `VO2 / VDOT`, where VDOT comes from the athlete's
+   own threshold pace treated as a 60 min effort. Using ACSM's flat
+   `0.2·S + 3.5` here would overstate the fraction by ~20 % at 12 km/h, because
+   ACSM and Daniels assume different running economy; one equation keeps the
+   chain consistent.
+3. **Heart-rate reserve** — Swain et al. 1998 treadmill regression:
+   `%HRR = 1.10·%VO2max − 6.1`, clamped to 15–100 %.
+4. **Karvonen** — `HR = rest + %HRR·(max − rest)`.
+5. **Cardiac drift** — +0.15 %/min after 10 min (measured +7 % over a 60 min
+   treadmill run; 2–3× larger in heat, which the app cannot see, so it does not
+   claim to correct for it).
+
+Honesty budget: a generic speed→HR model has ~14–17 bpm between-person error
+(Kim 2016); with the athlete's own threshold and max HR it is closer to 7–10 bpm,
+and within-run relative changes are good to a few bpm. The HUD therefore prints
+`est` beside the number and the coach keeps controlling *pace*, never the
+estimated heart rate. Estimated values are never written into the activity
+samples, so they cannot leak into decoupling, average HR or a personal best.
+
+Cadence uses the measured self-selected relation (169 spm at 2.68 m/s, 178 spm
+at 3.83 m/s; Leacox et al. 2025) only when no step counter exists, and is also
+labelled. Without HR, decoupling is impossible; the app reports **pace fade**
+(first versus second half speed) instead, which is a fact about the run rather
+than a guess about the heart.
+
 ## 13. Two post-run numbers that earn their place
 
 * **Aerobic decoupling (Pa:HR).** First-half versus second-half speed:HR ratio.

@@ -9,6 +9,9 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -39,6 +42,8 @@ class BleHr(
     private var gatt: BluetoothGatt? = null
     private var device: BluetoothDevice? = null
     private var retries = 0
+    private var scanCallback: ScanCallback? = null
+    private val seen = HashSet<String>()
 
     val isConnected: Boolean
         get() = gatt != null
@@ -60,12 +65,107 @@ class BleHr(
         return mgr?.adapter
     }
 
+    /**
+     * Scan for nearby BLE devices, not only the ones already paired in Android
+     * settings. A chest strap does not need to be bonded to be used, and many
+     * users never open the system Bluetooth screen, so this is the only path
+     * that works for a fresh strap.
+     *
+     * `onFound(name, address, advertisesHeartRate)` fires on the scanner thread.
+     */
+    @SuppressLint("MissingPermission")
+    fun startScan(onFound: (String, String, Boolean) -> Unit) {
+        val a = adapter()
+        if (a == null) {
+            onStatus("Bluetooth not available")
+            return
+        }
+        if (!a.isEnabled) {
+            onStatus("Turn Bluetooth on")
+            return
+        }
+        if (!hasScanPermission()) {
+            onStatus("Scan permission missing")
+            return
+        }
+        stopScan()
+        val s = try {
+            a.bluetoothLeScanner
+        } catch (e: SecurityException) {
+            Log.w(TAG, "scanner denied", e)
+            null
+        }
+        if (s == null) {
+            onStatus("This phone has no BLE scanner")
+            return
+        }
+        seen.clear()
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val d = result.device ?: return
+                val addr = d.address ?: return
+                if (!seen.add(addr)) return
+                val name = try {
+                    d.name
+                } catch (e: SecurityException) {
+                    null
+                } ?: result.scanRecord?.deviceName
+                if (name.isNullOrBlank()) return
+                val hr = result.scanRecord?.serviceUuids
+                    ?.any { it.uuid == HR_SERVICE } == true
+                onFound(name, addr, hr)
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                onStatus("Scan failed ($errorCode)")
+            }
+        }
+        scanCallback = cb
+        try {
+            s.startScan(
+                null,
+                ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                    .build(),
+                cb,
+            )
+            onStatus("Scanning")
+        } catch (e: SecurityException) {
+            Log.w(TAG, "scan denied", e)
+            onStatus("Scan permission missing")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun stopScan() {
+        val cb = scanCallback ?: return
+        scanCallback = null
+        try {
+            adapter()?.bluetoothLeScanner?.stopScan(cb)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "stopScan denied", e)
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "stopScan failed", e)
+        }
+    }
+
+    private fun hasScanPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            android.Manifest.permission.BLUETOOTH_SCAN
+        } else {
+            // Android 6-11 gates BLE scans behind location permission.
+            android.Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        return context.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+    }
+
     @SuppressLint("MissingPermission")
     fun connect(target: BluetoothDevice) {
         if (!hasConnectPermission()) {
             onStatus("Bluetooth permission missing")
             return
         }
+        stopScan()
         disconnect()
         device = target
         onStatus("Connecting to ${target.name ?: target.address}")
@@ -172,6 +272,7 @@ class BleHr(
 
     @SuppressLint("MissingPermission")
     fun disconnect() {
+        stopScan()
         try {
             gatt?.disconnect()
             gatt?.close()

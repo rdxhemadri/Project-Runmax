@@ -45,6 +45,10 @@ pub struct Summary {
     /// between the first and second half. Above ~5 % on a steady run means the
     /// aerobic base is not yet durable at that pace (Friel's Pa:HR test).
     pub decoupling_pct: f64,
+    /// How much the second half slowed, percent, with no heart rate needed.
+    /// This is the phone-only stand-in: without a strap the app cannot separate
+    /// drift from fade, but it can still show that the pace fell.
+    pub pace_fade_pct: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,6 +137,7 @@ impl Activity {
             },
             avg_cadence_spm: if cad_n > 0.0 { cad_sum / cad_n } else { 0.0 },
             decoupling_pct: self.decoupling_pct(),
+            pace_fade_pct: self.pace_fade_pct(),
         };
 
         // Splits at every kilometre plus the final partial.
@@ -234,6 +239,40 @@ impl Activity {
     pub fn is_aerobically_decoupled(&self) -> bool {
         let d = self.decoupling_pct();
         d.is_finite() && d > 5.0
+    }
+
+    /// Pace fade: how much the second half slowed, percent.
+    ///
+    /// The HR-free analogue of decoupling, and the one number a phone-only run
+    /// can support honestly. It says nothing about why the pace fell; it only
+    /// says that it did.
+    pub fn pace_fade_pct(&self) -> f64 {
+        let n = self.samples.len();
+        if n < 120 {
+            return f64::NAN;
+        }
+        let mid = n / 2;
+        let mean = |slice: &[Sample]| -> f64 {
+            let mut sp = 0.0;
+            let mut c = 0.0;
+            for s in slice {
+                if s.speed_mps.is_finite() && s.speed_mps > 0.0 {
+                    sp += s.speed_mps;
+                    c += 1.0;
+                }
+            }
+            if c > 0.0 {
+                sp / c
+            } else {
+                f64::NAN
+            }
+        };
+        let v1 = mean(&self.samples[..mid]);
+        let v2 = mean(&self.samples[mid..]);
+        if !v1.is_finite() || !v2.is_finite() || v1 <= 0.0 {
+            return f64::NAN;
+        }
+        (v1 - v2) / v1 * 100.0
     }
 
     /// Minimal, standards-compliant GPX 1.1 (opens in Strava, Garmin, QGIS).
@@ -424,6 +463,29 @@ mod tests {
         a.finalise(70.0, 190.0);
         assert!(a.summary.decoupling_pct.abs() < 0.01);
         assert!(!a.is_aerobically_decoupled());
+        assert!(a.summary.pace_fade_pct.abs() < 0.01);
+    }
+
+    #[test]
+    fn pace_fade_works_without_heart_rate() {
+        let mut a = Activity::default();
+        for i in 0..400 {
+            let speed = if i < 200 { 3.2 } else { 3.0 };
+            a.push(Sample {
+                t_ms: i as i64 * 1000,
+                lat: 51.0,
+                lon: 0.0,
+                alt_m: 10.0,
+                speed_mps: speed,
+                hr_bpm: f64::NAN,
+                cadence_spm: f64::NAN,
+                dist_m: i as f64 * 3.1,
+                grade: 0.0,
+            });
+        }
+        a.finalise(70.0, 190.0);
+        assert!(a.summary.pace_fade_pct > 5.0, "{}", a.summary.pace_fade_pct);
+        assert!(a.summary.decoupling_pct.is_nan());
     }
 
     #[test]

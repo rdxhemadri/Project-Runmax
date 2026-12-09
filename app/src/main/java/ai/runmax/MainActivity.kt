@@ -145,11 +145,17 @@ class MainActivity : Activity() {
         }
         val settingsButton = Button(this).apply {
             text = "SETTINGS"
-            textSize = 16f
+            textSize = 14f
             setOnClickListener { showSettings() }
+        }
+        val insightsButton = Button(this).apply {
+            text = "FITNESS"
+            textSize = 14f
+            setOnClickListener { showInsights() }
         }
         buttons.addView(primaryButton, weight())
         buttons.addView(stopButton, weight())
+        buttons.addView(insightsButton, weight())
         buttons.addView(settingsButton, weight())
         root.addView(buttons)
         return ScrollView(this).apply { addView(root) }
@@ -210,6 +216,25 @@ class MainActivity : Activity() {
             )
             primaryButton.text = "START"
             stopButton.isEnabled = false
+            val decoup = s["decoup"]?.toDoubleOrNull() ?: 0.0
+            val fade = s["fade"]?.toDoubleOrNull() ?: 0.0
+            val cad = s["cad"]?.toDoubleOrNull() ?: 0.0
+            gridView.text = buildString {
+                if (cad > 0) append(String.format(Locale.US, "CAD  %.0f spm\n", cad))
+                if (decoup > 0) {
+                    append(
+                        String.format(
+                            Locale.US,
+                            "DECOUPLING %.1f%% %s\n",
+                            decoup,
+                            if (decoup > 5.0) "(high)" else "(good)",
+                        ),
+                    )
+                } else if (fade > 0) {
+                    // No strap: the honest stand-in is pace fade.
+                    append(String.format(Locale.US, "PACE FADE %.1f%%\n", fade))
+                }
+            }
             return
         }
         primaryButton.text = if (paused) "RESUME" else if (running) "PAUSE" else "START"
@@ -246,13 +271,16 @@ class MainActivity : Activity() {
         val hr = hud["hr"]?.toDoubleOrNull() ?: 0.0
         val hrZone = hud["hrzone"] ?: "0"
         val cad = hud["cad"]?.toDoubleOrNull() ?: 0.0
+        val cadEst = hud["cadest"] == "1"
+        val hrEst = hud["hrest"] == "1"
         val grade = hud["grade"]?.toDoubleOrNull() ?: 0.0
         val zoneLabel = hud["zlabel"].orEmpty()
         val sched = hud["sd"]?.toDoubleOrNull() ?: 0.0
         val need = hud["reqpace"]?.toDoubleOrNull() ?: 0.0
         gridView.text = buildString {
             append("AVG  ${pace(avg)}    GAP  ${pace(gap)}\n")
-            append("HR   ${hr.toInt()} bpm  Z$hrZone   CAD ${cad.toInt()}\n")
+            append("HR   ${hr.toInt()}${if (hrEst) " est" else ""} bpm  Z$hrZone")
+            append("   CAD ${cad.toInt()}${if (cadEst) " est" else ""}\n")
             append(String.format(Locale.US, "GRADE %+.1f%%", grade * 100))
             if (zoneLabel.isNotEmpty()) append("\nZONE $zoneLabel")
             if (sched != 0.0) {
@@ -303,31 +331,77 @@ class MainActivity : Activity() {
         val adaptive = field(box, "Adaptive pacing 1/0 (pace from D' and fade)", if (cfg.adaptive) "1" else "0")
         val deltaCues = field(box, "Delta callouts 1/0 (every 2 min)", if (cfg.deltaCues) "1" else "0")
 
-        // Strap picker. Pairing happens in Android Settings; this only chooses
-        // among bonded devices, which needs no scan and no location permission.
+        // Strap picker: scans for real BLE devices, because a strap does not
+        // have to be bonded in Android settings to work, and most users never
+        // open that screen. Bonded/paired devices are listed first, without
+        // waiting for the scan. "No strap" is a normal choice: the engine then
+        // estimates HR and cadence from speed and grade.
         var hrAddress = cfg.hrSource
         val hrButton = Button(this)
         hrButton.text = hrLabel(hrAddress)
         hrButton.setOnClickListener {
-            val bonded = BleHr(this, {}).bondedDevices()
-            if (bonded.isEmpty()) {
-                AlertDialog.Builder(this)
-                    .setTitle("No paired devices")
-                    .setMessage(
-                        "Pair the chest strap in Android Settings → Bluetooth first, then pick it here.",
-                    )
-                    .setPositiveButton("OK", null)
-                    .show()
-                return@setOnClickListener
-            }
-            val labels = bonded.map { "${it.name ?: "Unknown"} — ${it.address}" }
-            AlertDialog.Builder(this)
-                .setTitle("Pick heart-rate strap")
-                .setItems((labels + "None").toTypedArray()) { _, which ->
-                    hrAddress = if (which >= bonded.size) "" else bonded[which].address
-                    hrButton.text = hrLabel(hrAddress)
+            val scanner = BleHr(this, {}, { msg -> android.util.Log.i("RunmaxScan", msg) })
+            val names = ArrayList<String>()
+            val addrs = ArrayList<String>()
+            val seen = HashSet<String>()
+            for (d in scanner.bondedDevices()) {
+                if (seen.add(d.address)) {
+                    names.add("${d.name ?: "Paired device"} — paired")
+                    addrs.add(d.address)
                 }
-                .show()
+            }
+            val adapter = android.widget.ArrayAdapter(
+                this,
+                android.R.layout.simple_list_item_1,
+                names,
+            )
+            val list = android.widget.ListView(this).apply { this.adapter = adapter }
+            val status = TextView(this).apply {
+                text = "Scanning for nearby straps…"
+                setTextColor(MUTED)
+                textSize = 13f
+                setPadding(dp(24), dp(10), dp(24), dp(10))
+            }
+            val none = Button(this).apply {
+                text = "Use no strap (estimate HR)"
+                textSize = 14f
+            }
+            val column = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(status)
+                addView(list, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f,
+                ))
+                addView(none)
+            }
+            val dialog = AlertDialog.Builder(this)
+                .setTitle("Heart-rate strap")
+                .setView(column)
+                .setNegativeButton("Cancel", null)
+                .create()
+            list.setOnItemClickListener { _, _, which, _ ->
+                hrAddress = addrs[which]
+                hrButton.text = hrLabel(hrAddress)
+                scanner.stopScan()
+                dialog.dismiss()
+            }
+            none.setOnClickListener {
+                hrAddress = ""
+                hrButton.text = hrLabel(hrAddress)
+                scanner.stopScan()
+                dialog.dismiss()
+            }
+            dialog.setOnDismissListener { scanner.stopScan() }
+            dialog.show()
+            scanner.startScan { name, address, isHr ->
+                if (!seen.add(address)) return@startScan
+                runOnUiThread {
+                    names.add(if (isHr) "$name  ❤  strap" else name)
+                    addrs.add(address)
+                    adapter.notifyDataSetChanged()
+                    status.text = "${names.size} found · tap one to use"
+                }
+            }
         }
         box.addView(hrButton)
 
@@ -357,6 +431,148 @@ class MainActivity : Activity() {
                 )
             }
             .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /**
+     * Training paces and fitness trend, computed by Rust and only placed here.
+     *
+     * Works with zero extra devices: threshold pace gives VDOT, and the saved
+     * run history gives CTL/ATL/ramp. A race result can override the estimate.
+     */
+    private fun showInsights() {
+        val cfg = Prefs.load(this)
+        val engine = ai.runmax.core.Engine()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(10), dp(22), dp(10))
+        }
+        fun section(title: String) {
+            box.addView(TextView(this).apply {
+                text = title
+                setTextColor(ACCENT)
+                textSize = 13f
+                letterSpacing = 0.1f
+                setPadding(0, dp(16), 0, dp(4))
+            })
+        }
+        fun body(text: String): TextView = TextView(this).apply {
+            this.text = text
+            setTextColor(FG)
+            textSize = 15f
+            typeface = Typeface.MONOSPACE
+            setLineSpacing(dp(4).toFloat(), 1f)
+        }
+        fun recordOf(out: String, prefix: String): Map<String, String> {
+            val line = out.lineSequence().firstOrNull { it.startsWith(prefix) } ?: return emptyMap()
+            val map = HashMap<String, String>()
+            for (part in line.substringAfter('|').split(';')) {
+                val i = part.indexOf('=')
+                if (i > 0) map[part.substring(0, i)] = part.substring(i + 1)
+            }
+            return map
+        }
+        fun band(p: String?): String {
+            val slow = p?.substringAfter('-')?.toDoubleOrNull() ?: return "--:--"
+            val fast = p?.substringBefore('-')?.toDoubleOrNull() ?: return "--:--"
+            return "${pace(fast)}-${pace(slow)}"
+        }
+
+        section("TRAINING PACES (VDOT)")
+        val pacesView = body("")
+        box.addView(pacesView)
+        fun renderPaces(out: String) {
+            val p = recordOf(out, "paces|")
+            val vdot = p["vdot"]?.toDoubleOrNull() ?: 0.0
+            val labels = listOf(
+                "E easy" to "easy",
+                "M marathon" to "marathon",
+                "T threshold" to "threshold",
+                "I interval" to "interval",
+                "R repetition" to "repetition",
+            )
+            pacesView.text = buildString {
+                append(String.format(Locale.US, "VDOT %.1f /km bands\n", vdot))
+                for ((label, key) in labels) {
+                    append(String.format(Locale.US, "%-12s %s\n", label, band(p[key])))
+                }
+            }
+        }
+        renderPaces(engine.raw("paces pace:${cfg.thresholdPace}"))
+        box.addView(TextView(this).apply {
+            text = "From your threshold pace. Enter a real race for a sharper number."
+            setTextColor(MUTED)
+            textSize = 12f
+            setPadding(0, dp(4), 0, 0)
+        })
+        val raceKm = field(box, "Race distance km", "5")
+        val raceTime = field(box, "Race time mm:ss", "20:00")
+        val useRace = Button(this).apply {
+            text = "Use race result"
+            textSize = 14f
+            setOnClickListener {
+                val km = raceKm.text.toString().toDoubleOrNull() ?: 0.0
+                val sec = parsePace(raceTime.text.toString(), 0)
+                if (km > 0.0 && sec > 0) {
+                    renderPaces(engine.raw("paces dist:${(km * 1000).toInt()} time:$sec"))
+                }
+            }
+        }
+        box.addView(useRace)
+
+        section("FITNESS TREND (saved runs)")
+        val loads = Prefs.dailyLoads(this, 28)
+        val fit = recordOf(
+            engine.raw("report hist:" + loads.joinToString(",") { it.toInt().toString() }),
+            "fitness|",
+        )
+        val ctl = fit["ctl"]?.toDoubleOrNull() ?: 0.0
+        val atl = fit["atl"]?.toDoubleOrNull() ?: 0.0
+        val ramp = fit["ramp"]?.toDoubleOrNull() ?: 0.0
+        val acwr = fit["acwr"]?.toDoubleOrNull() ?: 0.0
+        val fitnessView = body(
+            if (ctl <= 0.0) {
+                "No saved runs yet.\nFinish a run and it appears here."
+            } else {
+                String.format(
+                    Locale.US,
+                    "CTL fitness   %.1f\nATL fatigue   %.1f\nRamp          %+.1f /week\nACWR          %.2f%s",
+                    ctl,
+                    atl,
+                    ramp,
+                    acwr,
+                    if (ramp > 8.0) "\nBack off: ramp is high." else "",
+                )
+            },
+        )
+        box.addView(fitnessView)
+
+        section("LAST RUN")
+        val s = RunmaxBus.summary
+        val decoup = s["decoup"]?.toDoubleOrNull() ?: 0.0
+        val fade = s["fade"]?.toDoubleOrNull() ?: 0.0
+        box.addView(body(
+            when {
+                decoup > 0 -> String.format(
+                    Locale.US,
+                    "Decoupling %.1f%% %s",
+                    decoup,
+                    if (decoup > 5.0) "- above the 5% line" else "- well coupled",
+                )
+                fade > 0 -> String.format(
+                    Locale.US,
+                    "Pace fade %.1f%% (no strap: decoupling needs HR)",
+                    fade,
+                )
+                else -> "No finished run in this session."
+            },
+        ))
+
+        AlertDialog.Builder(this)
+            .setTitle("Fitness")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Close", null)
+            .setOnDismissListener { engine.close() }
             .show()
     }
 
@@ -401,6 +617,12 @@ class MainActivity : Activity() {
         ) {
             needed.add(Manifest.permission.BLUETOOTH_CONNECT)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.BLUETOOTH_SCAN)
+        }
         if (needed.isNotEmpty()) {
             requestPermissions(needed.toTypedArray(), 1)
         }
@@ -408,7 +630,7 @@ class MainActivity : Activity() {
 
     private fun hrLabel(address: String): String =
         if (address.isBlank()) {
-            "Heart-rate strap: none"
+            "Heart-rate strap: none (estimated)"
         } else {
             "Heart-rate strap: ${address.takeLast(8)}"
         }

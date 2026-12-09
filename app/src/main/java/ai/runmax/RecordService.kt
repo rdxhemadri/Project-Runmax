@@ -135,6 +135,9 @@ class RecordService : Service(), LocationListener, SensorEventListener {
             if (cfg.intensity in 1..6) append(" izone:${cfg.intensity}")
             append(" adaptive:${if (cfg.adaptive) 1 else 0}")
             append(" delta:${if (cfg.deltaCues) 1 else 0}")
+            // HR simulation is on by default; it is display-only and stops
+            // automatically the moment a real strap delivers beats.
+            append(" hrest:1")
         }
         val reply = engine.command(cmd)
         startedIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
@@ -327,6 +330,8 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         RunmaxBus.summary = reply.summary
         handleCues(reply.cues)
         speech.speak("Run stopped.")
+        // One tiny record per run powers the fitness trend; no database.
+        Prefs.addRun(this, reply.summary["effort"]?.toDoubleOrNull() ?: 0.0)
         saveActivity()
         bleHr?.disconnect()
         lm.removeUpdates(this)

@@ -39,6 +39,7 @@ data class RunConfig(
 
 object Prefs {
     private const val FILE = "runmax"
+    private const val KEY_HIST = "hist"
     private lateinit var sp: SharedPreferences
 
     fun init(context: Context) {
@@ -71,6 +72,50 @@ object Prefs {
             deltaCues = sp.getBoolean("delta_cues", d.deltaCues),
             hrSource = sp.getString("hr_source", d.hrSource) ?: d.hrSource,
         )
+    }
+
+    /**
+     * Append one finished run to the local load history.
+     *
+     * The engine has no filesystem by design, so the shell keeps the smallest
+     * thing that supports a fitness trend: one (day, effort) pair per run,
+     * capped at 56 days. That is a few hundred bytes, not a database.
+     */
+    fun addRun(context: Context, effort: Double) {
+        init(context)
+        val day = System.currentTimeMillis() / 86_400_000L
+        val map = LinkedHashMap<Long, Double>()
+        sp.getString(KEY_HIST, "")?.split(',')?.forEach { item ->
+            val parts = item.split(':')
+            if (parts.size == 2) {
+                val d = parts[0].toLongOrNull()
+                val v = parts[1].toDoubleOrNull()
+                if (d != null && v != null) map[d] = v
+            }
+        }
+        map[day] = (map[day] ?: 0.0) + effort.coerceAtLeast(0.0)
+        val cutoff = day - 56
+        val text = map.entries
+            .filter { it.key >= cutoff }
+            .sortedBy { it.key }
+            .joinToString(",") { "${it.key}:${it.value.toInt()}" }
+        sp.edit().putString(KEY_HIST, text).apply()
+    }
+
+    /** Daily load, oldest first, for the last `days` days (zero-filled). */
+    fun dailyLoads(context: Context, days: Int = 28): List<Double> {
+        init(context)
+        val today = System.currentTimeMillis() / 86_400_000L
+        val map = HashMap<Long, Double>()
+        sp.getString(KEY_HIST, "")?.split(',')?.forEach { item ->
+            val parts = item.split(':')
+            if (parts.size == 2) {
+                val d = parts[0].toLongOrNull()
+                val v = parts[1].toDoubleOrNull()
+                if (d != null && v != null) map[d] = v
+            }
+        }
+        return (days - 1 downTo 0).map { back -> map[today - back] ?: 0.0 }
     }
 
     fun save(context: Context, c: RunConfig) {

@@ -37,7 +37,13 @@ designed, not yet coded · **no** = deliberately excluded (reason given).
 | **VDOT training paces (E/M/T/I/R) from any race** | shipped | `vdot.rs`, equations not a table; `paces dist:… time:…` |
 | **Race-time equivalence from VDOT** | shipped | bisection on the same equations |
 | **Aerobic decoupling (Pa:HR)** | shipped | `Activity::decoupling_pct`, 5 % coaching threshold |
-| **CTL ramp rate flag (>8 points/week)** | shipped | `FitnessModel::ramp_rate_per_week` |
+| **CTL ramp rate flag (>8 points/week)** | shipped | `FitnessModel::ramp_rate_per_week`; shown on the Fitness screen from saved runs |
+| **Estimated HR / zone without a strap** | shipped | `estimate.rs`: Daniels VO2 + Swain %HRR; labelled "est" in the HUD |
+| **Estimated cadence without a step counter** | shipped | speed→cadence relation (Leacox 2025), labelled "est" |
+| **Pace fade without HR** | shipped | `Summary::pace_fade_pct`; the honest stand-in for decoupling |
+| **Heart-rate strap scanning** | shipped | BLE scan, not only bonded devices; bonded list shown first |
+| **Fitness trend screen (CTL/ATL/ACWR/ramp)** | shipped | local 56-day load log + `report hist:…` |
+| **VDOT paces screen** | shipped | `paces pace:…` or any race result |
 | **Monotony / strain** | shipped | Foster 1998 |
 | Readiness from HRV + RHR | shipped (library) | 7-day rolling lnRMSSD vs 60-day baseline |
 | Strength training | no | different product; would triple the scope |
