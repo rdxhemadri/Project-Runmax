@@ -97,16 +97,19 @@ adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
 sleep 5
 adb exec-out screencap -p >"$OUT/recovered.png" || true
 dump "$OUT/recovered.xml"
-grep -q 'Unfinished run' "$OUT/recovered.xml" \
+# The framework theme upper-cases dialog buttons on older systems, so match
+# the text without caring about case.
+grep -qi 'Unfinished run' "$OUT/recovered.xml" \
   || fail 'the "Unfinished run" dialog was not on screen'
-grep -q 'Save it' "$OUT/recovered.xml" || fail 'the dialog has no "Save it" button'
+grep -qi 'save it' "$OUT/recovered.xml" || fail 'the dialog has no "Save it" button'
+grep -qi 'discard' "$OUT/recovered.xml" || fail 'the dialog has no "Discard" button'
 echo 'dialog found: "Unfinished run" with "Save it" and "Discard"'
 
 step "5. press Save it and check the journal is gone"
 read -r TAP_X TAP_Y < <(python3 - "$OUT/recovered.xml" <<'PY'
 import re, sys
 xml = open(sys.argv[1]).read()
-for m in re.finditer(r'<node[^>]*text="Save it"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml):
+for m in re.finditer(r'(?i)<node[^>]*text="save it"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml):
     print((int(m.group(1)) + int(m.group(3))) // 2, (int(m.group(2)) + int(m.group(4))) // 2)
     break
 PY
@@ -118,7 +121,7 @@ sleep 8
 
 dump "$OUT/after-save.xml"
 adb exec-out screencap -p >"$OUT/after-save.png" || true
-if grep -q 'Unfinished run' "$OUT/after-save.xml"; then
+if grep -qi 'Unfinished run' "$OUT/after-save.xml"; then
   fail "the dialog is still on screen after Save it"
 fi
 if adb shell run-as "$PKG" ls files/run.journal >/dev/null 2>&1; then

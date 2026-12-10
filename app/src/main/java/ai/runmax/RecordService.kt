@@ -268,8 +268,10 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         if (now - lastProgressMs > 10_000) {
             lastProgressMs = now
             val hud = RunmaxBus.hud
-            val km = (hud["dist"]?.toDoubleOrNull() ?: 0.0) / 1000.0
-            val sec = hud["elapsed"]?.toDoubleOrNull() ?: 0.0
+            val km = ((hud["dist"]?.toDoubleOrNull() ?: 0.0) / 1000.0).coerceAtLeast(0.0)
+            // Before the first fix the engine reports elapsed -1; a snapshot that
+            // reads "0:-1" is worse than no snapshot at all.
+            val sec = (hud["elapsed"]?.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
             journal.appendProgress(
                 String.format(
                     Locale.US,
@@ -314,9 +316,9 @@ class RecordService : Service(), LocationListener, SensorEventListener {
 
     private fun updateNotification() {
         val hud = RunmaxBus.hud
-        val dist = hud["dist"]?.toDoubleOrNull()?.div(1000.0) ?: 0.0
-        val sec = hud["elapsed"]?.toDoubleOrNull() ?: 0.0
-        val pace = hud["pace"]?.toDoubleOrNull() ?: 0.0
+        val dist = ((hud["dist"]?.toDoubleOrNull() ?: 0.0) / 1000.0).coerceAtLeast(0.0)
+        val sec = (hud["elapsed"]?.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+        val pace = (hud["pace"]?.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
         val title = String.format(Locale.US, "%.2f km · %d:%02d", dist, (sec / 60).toInt(), (sec % 60).toInt())
         val text = if (pace > 0) {
             String.format(Locale.US, "%d:%02d /km%s", (pace / 60).toInt(), (pace % 60).toInt(),
