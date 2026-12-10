@@ -20,6 +20,9 @@ android {
         targetSdk = 35
         versionCode = 3
         versionName = "0.3.0"
+        // Instrumentation only: it drives the app on an emulator in CI and never
+        // ships. The app itself still has no dependency.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndkVersion = "27.0.12077973"
         ndk {
             // 32-bit ARM matters: Android 7 era devices are often armv7.
@@ -150,4 +153,9 @@ dependencies {
     // Test only. The app itself has no dependency: no Play Services, because
     // framework LocationManager is enough for a 1 Hz run recording.
     testImplementation("junit:junit:4.13.2")
+
+    // Emulator tests (app/src/androidTest). Test APK only; the app APK does not
+    // link these, so the shipped size is unchanged.
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

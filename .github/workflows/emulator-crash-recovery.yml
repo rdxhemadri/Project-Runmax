@@ -1,0 +1,97 @@
+name: Emulator crash recovery
+
+# Runs the app on a headless emulator and drives the crash-recovery flow with
+# adb: start a run, force-stop the app, reopen it, check the "Unfinished run"
+# dialog, press "Save it", check the run was saved.
+#
+# Android 7 (API 24) and Android 14 (API 34) are both checked, because the
+# service and the permission rules differ on each side of API 26/31/33.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "core/**"
+      - ".github/workflows/emulator-crash-recovery.yml"
+      - ".github/scripts/crash-recovery.sh"
+  workflow_dispatch:
+
+concurrency:
+  group: emulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recovery:
+    name: crash recovery on API ${{ matrix.api-level }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [24, 34]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Rust toolchain with the Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Android SDK packages
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;27.0.12077973
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            core/target
+          key: cargo-${{ hashFiles('core/Cargo.lock') }}
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+
+      - name: Build the app and the test APK
+        run: ./gradlew assembleDebug assembleDebugAndroidTest --no-daemon --stacktrace
+
+      - name: Start the emulator and drive the flow
+        uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: default
+          arch: x86_64
+          disable-animations: true
+          emulator-options: >-
+            -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+            -camera-back none -camera-front none -no-snapshot
+          script: OUT_DIR=out bash .github/scripts/crash-recovery.sh
+
+      - name: Keep the screen dumps, screenshots and logcat
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crash-recovery-api${{ matrix.api-level }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Logcat of a failed run
+        if: failure()
+        run: adb logcat -d -v time || true
