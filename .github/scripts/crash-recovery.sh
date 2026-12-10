@@ -34,8 +34,10 @@ echo "emulator: $(adb shell getprop ro.build.version.release | tr -d '\r') \
 (API $(adb shell getprop ro.build.version.sdk | tr -d '\r'))"
 
 step "install the app and the test APK"
-adb install -r -t app/build/outputs/apk/debug/app-universal-debug.apk
-adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+# -g grants every runtime permission at install time. Without it, Android 12+
+# puts a Bluetooth dialog over the app and hides the recovery dialog.
+adb install -r -t -g app/build/outputs/apk/debug/app-universal-debug.apk
+adb install -r -t -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell pm list packages | grep -q "^package:$PKG$" || fail "$PKG is not installed"
 
 step "grant the permissions the run path needs"
@@ -44,6 +46,8 @@ adb shell pm grant "$PKG" android.permission.ACCESS_COARSE_LOCATION
 # Older systems do not know these two and print a page of usage; silence it.
 adb shell pm grant "$PKG" android.permission.ACTIVITY_RECOGNITION >/dev/null 2>&1 || true
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+adb shell pm grant "$PKG" android.permission.BLUETOOTH_SCAN >/dev/null 2>&1 || true
+adb shell pm grant "$PKG" android.permission.BLUETOOTH_CONNECT >/dev/null 2>&1 || true
 
 # MainActivity first: it initialises Prefs, and it keeps the app in the
 # foreground so the service may start without the Android 12+ restriction.
@@ -97,6 +101,22 @@ adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
 sleep 5
 adb exec-out screencap -p >"$OUT/recovered.png" || true
 dump "$OUT/recovered.xml"
+
+# A system permission dialog sits in its own window above the app and hides
+# the recovery dialog. Grant it and look again.
+if grep -q 'permissioncontroller' "$OUT/recovered.xml"; then
+  echo "a system permission dialog is covering the app; tapping ALLOW"
+  read -r ALLOW_X ALLOW_Y < <(python3 - "$OUT/recovered.xml" <<'PY'
+import re, sys
+xml = open(sys.argv[1]).read()
+m = re.search(r'(?i)<node[^>]*text="allow"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+if m:
+    print((int(m.group(1)) + int(m.group(3))) // 2, (int(m.group(2)) + int(m.group(4))) // 2)
+PY
+)
+  if [ -n "${ALLOW_X:-}" ]; then adb shell input tap "$ALLOW_X" "$ALLOW_Y"; sleep 3; fi
+  dump "$OUT/recovered.xml"
+fi
 # The framework theme upper-cases dialog buttons on older systems, so match
 # the text without caring about case.
 grep -qi 'Unfinished run' "$OUT/recovered.xml" \
