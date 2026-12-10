@@ -22,7 +22,7 @@ if [ ! -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
   echo "Installing Android command-line tools into $SDK"
   sudo mkdir -p "$SDK/cmdline-tools"
   tmp="$(mktemp -d)"
-  curl -fsSL -o "$tmp/tools.zip" \
+  curl -fsSL --retry 3 --connect-timeout 20 -o "$tmp/tools.zip" \
     "https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_VERSION}_latest.zip"
   unzip -q "$tmp/tools.zip" -d "$tmp"
   sudo mv "$tmp/cmdline-tools" "$SDK/cmdline-tools/latest"
@@ -52,11 +52,13 @@ for target in "${TARGETS[@]}"; do
 done
 
 # --- Optional: jadx for Java-level decompilation --------------------------
+# Last, and bounded: a slow GitHub download must never hold the setup open.
+# The Rust/Gradle checks do not need jadx.
 if ! command -v jadx >/dev/null 2>&1; then
   echo "Installing jadx (optional, for DEX -> Java)"
   JADX_VERSION="1.5.1"
   tmp="$(mktemp -d)"
-  if curl -fsSL -o "$tmp/jadx.zip" \
+  if curl -fsSL --retry 0 --connect-timeout 10 --max-time 150 -o "$tmp/jadx.zip" \
       "https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip"; then
     sudo unzip -q "$tmp/jadx.zip" -d /opt/jadx
     sudo ln -sf /opt/jadx/bin/jadx /usr/local/bin/jadx

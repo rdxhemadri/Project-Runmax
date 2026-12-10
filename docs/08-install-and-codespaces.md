@@ -105,6 +105,9 @@ ls -l app/build/outputs/apk/debug/app-universal-debug.apk
 The second command builds `librunmax.so` for three ABIs with the NDK, then
 packages the APK. It needs no phone.
 
+Expected time for the first start: 5–10 minutes, most of it the NDK download
+(about 2 GB). A later start reuses the cached container and is fast.
+
 ### When one check fails
 
 Copy the last 50 lines of the terminal text and send them here. Send these
@@ -148,8 +151,22 @@ are compiled and unit-tested but not seen on a screen. The Codespace has the
 same limit unless the phone is connected over `adb connect` (wireless debugging)
 or an emulator is added to the container.
 
-The dev container itself has not been built yet: this machine has no Docker
-daemon and the GitHub token here has no Codespaces permission. The versions in
-`setup.sh` were checked against Google's SDK repository, and the build was run
-here with the same JDK 17, SDK 35, build-tools 34.0.0 and NDK 27.0.12077973.
-The first real container start is yours.
+The dev container has not been started on GitHub yet. This machine has no Docker
+daemon, and the GitHub token here cannot create a Codespace (HTTP 403,
+"Resource not accessible by personal access token"). So the container build is
+not seen here. The first real start is yours.
+
+What was checked here instead:
+
+- `setup.sh` ran end to end from an empty SDK folder. It installed
+  `platform-tools`, `platforms;android-35`, `build-tools;34.0.0`,
+  `ndk;27.0.12077973` and the three Rust targets, wrote `local.properties`, and
+exited 0. Only `apt-get` and `sudo` were stubbed, because this machine has no
+  root.
+- With that SDK, `cd core && cargo test` gave 135 passed and
+  `./gradlew clean assembleDebug` gave BUILD SUCCESSFUL (41 tasks, all
+  executed), with JDK 17, build-tools 34.0.0, NDK 27.0.12077973 and four debug
+  APKs.
+- jadx is optional and its GitHub download is now limited to 150 s. If it is
+  slow, setup prints `jadx download failed` and still finishes. The build does
+  not need jadx; only `tools/dex/dexdump2.py` benefits from it.
