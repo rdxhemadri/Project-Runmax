@@ -41,8 +41,9 @@ adb shell pm list packages | grep -q "^package:$PKG$" || fail "$PKG is not insta
 step "grant the permissions the run path needs"
 adb shell pm grant "$PKG" android.permission.ACCESS_FINE_LOCATION
 adb shell pm grant "$PKG" android.permission.ACCESS_COARSE_LOCATION
-adb shell pm grant "$PKG" android.permission.ACTIVITY_RECOGNITION || true
-adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
+# Older systems do not know these two and print a page of usage; silence it.
+adb shell pm grant "$PKG" android.permission.ACTIVITY_RECOGNITION >/dev/null 2>&1 || true
+adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
 
 # MainActivity first: it initialises Prefs, and it keeps the app in the
 # foreground so the service may start without the Android 12+ restriction.

@@ -293,6 +293,11 @@ class RecordService : Service(), LocationListener, SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+    // Abstract before API 30 and called from a framework handler, so a missing
+    // override is an AbstractMethodError that kills the app on Android 7-10 the
+    // moment a provider is enabled or disabled (for example GPS turning on).
+    override fun onProviderEnabled(provider: String) = Unit
+    override fun onProviderDisabled(provider: String) = Unit
 
     private fun publish(reply: ai.runmax.core.EngineReply) {
         handleCues(reply.cues)
