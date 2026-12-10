@@ -12,7 +12,7 @@ loud — whether to **push, hold, or ease**.
 * The analysis features other apps put behind a subscription — GAP, zones,
   Relative Effort, Fitness & Freshness, load flags, race predictions, VDOT paces
   — implemented from published sports science, offline.
-* **135 Rust tests** and **13 JUnit tests** that drive the same engine through
+* **135 Rust tests** and **18 JUnit tests** that drive the same engine through
   the real JNI bridge, including end-to-end simulations of a real 1 Hz GPS run.
 * **48 sport types** with the correct display for each (min/km, min/100 m,
   km/h), metric or imperial units, best efforts with cross-run PR deltas, power
@@ -187,8 +187,8 @@ tools/dex/            dependency-free DEX string/class reader (Python)
 Working: recording with GNSS filtering and auto-pause, the full coach (delta,
 six zones, adaptive target, zone discipline), 12 workouts, BLE heart-rate
 pairing, GPX/CSV export, zone models, load/readiness maths, VDOT paces, best
-efforts with PR deltas across runs, and the Android build including R8 release
-shrinking.
+efforts with PR deltas across runs, crash recovery of an interrupted run, and the
+Android build including R8 release shrinking.
 
 Not yet: segment matching and leaderboards (needs other athletes' data),
 barometric altitude wiring, release signing, localisation of cue strings.

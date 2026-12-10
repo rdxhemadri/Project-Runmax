@@ -46,7 +46,33 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         setContentView(buildUi())
+        offerRecovery()
         requestPermissionsIfNeeded()
+    }
+
+    /**
+     * A run that Android killed is still on disk. Ask before the athlete starts a
+     * new one, because the journal holds only one run at a time.
+     */
+    private fun offerRecovery() {
+        val journal = RunJournal(filesDir)
+        if (!journal.hasPending()) return
+        val info = journal.pendingInfo()
+        AlertDialog.Builder(this)
+            .setTitle("Unfinished run")
+            .setMessage(
+                (if (info.isBlank()) "A previous run did not finish." else info) +
+                    "\n\nThe app stopped before the run was saved. Keep what was recorded?",
+            )
+            .setPositiveButton("Save it") { _, _ ->
+                startService(
+                    Intent(this, RecordService::class.java)
+                        .setAction(RecordService.ACTION_RECOVER),
+                )
+            }
+            .setNegativeButton("Discard") { _, _ -> journal.finish() }
+            .setCancelable(false)
+            .show()
     }
 
     override fun onResume() {

@@ -14,7 +14,7 @@ designed, not yet coded · **no** = deliberately excluded (reason given).
 | Heart rate | shipped | any BLE strap that pairs with Android; 0.4 IIR smoothing |
 | Elevation gain | shipped | hysteresis on smoothed altitude |
 | Map on recording screen | **no** | biggest battery/memory cost, adds nothing to pace control |
-| Crash recovery of an in-progress run | next | Rust session is serialisable; needs a journal file |
+| Crash recovery of an in-progress run | shipped | `RunJournal`: the service appends every command it sends (~90 B per fix), and a fresh engine replays them after a kill; the app then offers to save or discard the run. Replay is tested to give the identical distance, time and pace |
 | Screen lock / configurable HUD | next | one fixed HUD for now, on purpose |
 | Export | shipped | GPX 1.1 + CSV written from Rust |
 | Offline by default | shipped | no INTERNET permission |

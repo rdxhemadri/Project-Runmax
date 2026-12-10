@@ -81,7 +81,11 @@ class RecordService : Service(), LocationListener, SensorEventListener {
     private var recording = false
     private var verboseBeepsOnly = false
     private var lastFixMs = 0L
+    private var lastProgressMs = 0L
     private var startedIso: String = ""
+
+    /** Rebuilds a run that Android killed; see [RunJournal]. */
+    private val journal by lazy { RunJournal(filesDir) }
 
     override fun onCreate() {
         super.onCreate()
@@ -93,7 +97,7 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         // One strap, standard service, no sensor-framework dependency.
         bleHr = BleHr(
             this,
-            onBpm = { bpm -> engine.command("hr bpm:$bpm") },
+            onBpm = { bpm -> if (recording) logged("hr bpm:$bpm") },
             onStatus = { msg -> Log.i(TAG, "hr: $msg") },
         )
         Log.i(TAG, "engine ${engine.version}")
@@ -103,11 +107,12 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         when (intent?.action) {
             ACTION_START -> startRun()
             ACTION_PAUSE -> {
-                if (recording) publish(engine.command("pause"))
+                if (recording) publish(logged("pause"))
             }
             ACTION_RESUME -> {
-                if (recording) publish(engine.command("resume"))
+                if (recording) publish(logged("resume"))
             }
+            ACTION_RECOVER -> recoverRun()
             ACTION_STOP -> stopRun()
             else -> Unit
         }
@@ -143,7 +148,8 @@ class RecordService : Service(), LocationListener, SensorEventListener {
             // automatically the moment a real strap delivers beats.
             append(" hrest:1")
         }
-        val reply = engine.command(cmd)
+        journal.begin()
+        val reply = logged(cmd)
         startedIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
         handleCues(reply.cues)
         publish(reply)
@@ -156,6 +162,41 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         }
         startTicker()
         if (cfg.hrSource.isNotBlank()) bleHr?.connectAddress(cfg.hrSource)
+    }
+
+    /** Run an engine command and record it, so a killed run can be replayed. */
+    private fun logged(cmd: String): ai.runmax.core.EngineReply {
+        journal.append(cmd)
+        return engine.command(cmd)
+    }
+
+    /**
+     * Finish a run that was interrupted. The journal holds the exact inputs, so
+     * the engine rebuilds the distance, time, splits, best efforts and GPX, and
+     * the normal save path runs unchanged.
+     */
+    private fun recoverRun() {
+        if (!journal.hasPending()) {
+            stopSelf()
+            return
+        }
+        val lines = journal.replayInto(engine)
+        Log.i(TAG, "recovering an interrupted run from $lines journal lines")
+        if (lines == 0) {
+            journal.finish()
+            stopSelf()
+            return
+        }
+        // stopRun() needs the recording flag to reach the save path; it never
+        // touches location, sensors or the notification before it checks.
+        recording = true
+        // The GPX header keeps the real start time from the journal, not now.
+        val startMs = journal.lines()
+            .firstOrNull { it.contains("start t:") }
+            ?.let { Regex("start t:(\\d+)").find(it)?.groupValues?.get(1)?.toLongOrNull() }
+        startedIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+            .format(Date(startMs ?: System.currentTimeMillis()))
+        stopRun()
     }
 
     @Suppress("MissingPermission")
@@ -218,15 +259,35 @@ class RecordService : Service(), LocationListener, SensorEventListener {
             append("fix t:${location.time} lat:${location.latitude} lon:${location.longitude}")
             append(" alt:$alt speed:$speed acc:$acc")
         }
-        publish(engine.command(cmd))
+        publish(logged(cmd))
         updateNotification()
+
+        // A one-line snapshot for the recovery dialog, ten times a minute: cheap
+        // enough for flash, and it makes the prompt mean something.
+        val now = System.currentTimeMillis()
+        if (now - lastProgressMs > 10_000) {
+            lastProgressMs = now
+            val hud = RunmaxBus.hud
+            val km = (hud["dist"]?.toDoubleOrNull() ?: 0.0) / 1000.0
+            val sec = hud["elapsed"]?.toDoubleOrNull() ?: 0.0
+            journal.appendProgress(
+                String.format(
+                    Locale.US,
+                    "%.2f km · %d:%02d · %s",
+                    km,
+                    (sec / 60).toInt(),
+                    (sec % 60).toInt(),
+                    startedIso,
+                ),
+            )
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
         if (!recording) return
         if (event.sensor.type == Sensor.TYPE_STEP_COUNTER) {
             val total = event.values[0].toLong()
-            engine.command("steps count:$total t:${System.currentTimeMillis()}")
+            logged("steps count:$total t:${System.currentTimeMillis()}")
         }
     }
 
@@ -340,6 +401,8 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         // One tiny record per run powers the fitness trend; no database.
         Prefs.addRun(this, reply.summary["effort"]?.toDoubleOrNull() ?: 0.0)
         saveActivity()
+        // Saved: the journal has no further purpose.
+        journal.finish()
         bleHr?.disconnect()
         lm.removeUpdates(this)
         sensorManager.unregisterListener(this)
@@ -386,5 +449,6 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         const val ACTION_PAUSE = "ai.runmax.PAUSE"
         const val ACTION_RESUME = "ai.runmax.RESUME"
         const val ACTION_STOP = "ai.runmax.STOP"
+        const val ACTION_RECOVER = "ai.runmax.RECOVER"
     }
 }
