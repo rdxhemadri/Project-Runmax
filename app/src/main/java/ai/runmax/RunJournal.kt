@@ -73,12 +73,15 @@ class RunJournal(private val dir: File) {
     fun append(line: String) {
         val w = out ?: return
         if (bytes > MAX_BYTES) return
+        // The very first lines (`config`, `start`) must survive a kill in the
+        // first seconds, before any GPS fix has arrived to trigger a flush.
+        val first = bytes == 0L
         try {
             w.write(line)
             w.write("\n")
             bytes += line.length + 1
             val now = System.currentTimeMillis()
-            if (now - lastFlush > 2000) {
+            if (first || now - lastFlush > 2000) {
                 lastFlush = now
                 w.flush()
             }

@@ -57,15 +57,33 @@ adb shell am instrument -w -e class ai.runmax.CrashRecoveryStartTest \
   "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee "$OUT/instrument.txt"
 grep -q 'OK (1 test)' "$OUT/instrument.txt" || fail "the start test did not pass"
 
-step "2. feed GPS fixes so the journal buffer reaches the disk"
-for i in $(seq 1 8); do
-  adb emu geo fix "13.40$i" "52.50$i" >/dev/null 2>&1 || fail "adb emu geo fix failed"
-  sleep 1
+step "2. turn location on and feed GPS fixes"
+# A fresh emulator image has location switched off, and a disabled provider
+# sends no fixes at all. API 24 uses location_providers_allowed, newer ones
+# location_mode; set both, then ignore whichever the image does not know.
+adb shell settings put secure location_providers_allowed +gps,+network >/dev/null 2>&1 || true
+adb shell settings put secure location_mode 3 >/dev/null 2>&1 || true
+
+journal_bytes() {
+  adb shell run-as "$PKG" wc -c files/run.journal 2>/dev/null | tr -d '\r' | awk '{print $1}'
+}
+
+BYTES=$(journal_bytes)
+for round in 1 2 3; do
+  echo "round $round: run.journal ${BYTES:-0} bytes"
+  [ "${BYTES:-0}" -gt 0 ] && break
+  for i in $(seq 1 8); do
+    adb emu geo fix "13.4$round$i" "52.5$round$i" >/dev/null 2>&1 || true
+    sleep 1
+  done
+  sleep 2
+  BYTES=$(journal_bytes)
 done
-sleep 3
-BYTES=$(adb shell run-as "$PKG" wc -c files/run.journal | tr -d '\r' | awk '{print $1}')
-echo "run.journal: ${BYTES:-0} bytes"
-[ "${BYTES:-0}" -gt 0 ] || fail "run.journal is empty; nothing would be recovered"
+[ "${BYTES:-0}" -gt 0 ] || {
+  adb logcat -d >"$OUT/logcat.txt" 2>&1 || true
+  fail "run.journal is empty; nothing would be recovered"
+}
+echo "run.journal: $BYTES bytes"
 
 step "3. force-stop mid-run (the crash)"
 adb shell am force-stop "$PKG"
