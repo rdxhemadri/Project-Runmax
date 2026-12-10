@@ -15,6 +15,7 @@ app/src/main/jniLibs/
 *.iml
 .idea/
 captures/
+.kotlin/
 
 # Artefact under analysis: 176 MB, never distributed with source.
 *.xapk

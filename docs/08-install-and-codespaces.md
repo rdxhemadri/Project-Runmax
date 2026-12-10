@@ -97,13 +97,16 @@ In the Codespaces terminal:
 
 ```bash
 cd /workspaces/Project-Runmax
-cd core && cargo test            # expect: 135 passed
-cd .. && ./gradlew assembleDebug # expect: BUILD SUCCESSFUL
+cd core && cargo test                 # expect: 135 passed
+cd .. && ./gradlew testDebugUnitTest  # expect: BUILD SUCCESSFUL, 13 tests
+./gradlew assembleDebug               # expect: BUILD SUCCESSFUL
 ls -l app/build/outputs/apk/debug/app-universal-debug.apk
 ```
 
-The second command builds `librunmax.so` for three ABIs with the NDK, then
-packages the APK. It needs no phone.
+The second command builds `librunmax.so` for the codespace machine (the
+`cargoHost` task) and loads it from JUnit, so the Kotlin shell, the JNI bridge
+and the engine are tested together with no phone. The third command builds
+`librunmax.so` for three ABIs with the NDK, then packages the APK.
 
 Expected time for the first start: 5–10 minutes, most of it the NDK download
 (about 2 GB). A later start reuses the cached container and is fast.
@@ -167,6 +170,9 @@ exited 0. Only `apt-get` and `sudo` were stubbed, because this machine has no
   `./gradlew clean assembleDebug` gave BUILD SUCCESSFUL (41 tasks, all
   executed), with JDK 17, build-tools 34.0.0, NDK 27.0.12077973 and four debug
   APKs.
+- The codespace itself was then started by you and built the APK in 1 m 47 s
+  (40 tasks executed). `lintDebug` reports 0 errors and 34 warnings, and
+  `testDebugUnitTest` runs 13 tests.
 - jadx is optional and its GitHub download is now limited to 150 s. If it is
   slow, setup prints `jadx download failed` and still finishes. The build does
   not need jadx; only `tools/dex/dexdump2.py` benefits from it.

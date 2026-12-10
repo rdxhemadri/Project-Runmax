@@ -396,7 +396,9 @@ class MainActivity : Activity() {
             val seen = HashSet<String>()
             for (d in scanner.bondedDevices()) {
                 if (seen.add(d.address)) {
-                    names.add("${d.name ?: "Paired device"} — paired")
+                    // d.name needs BLUETOOTH_CONNECT on Android 12+; a denied
+                    // permission must show a plain label, not crash the dialog.
+                    names.add("${scanner.label(d)} — paired")
                     addrs.add(d.address)
                 }
             }

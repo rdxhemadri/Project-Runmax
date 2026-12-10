@@ -12,7 +12,8 @@ loud — whether to **push, hold, or ease**.
 * The analysis features other apps put behind a subscription — GAP, zones,
   Relative Effort, Fitness & Freshness, load flags, race predictions, VDOT paces
   — implemented from published sports science, offline.
-* **135 Rust tests**, including end-to-end simulations of a real 1 Hz GPS run.
+* **135 Rust tests** and **13 JUnit tests** that drive the same engine through
+  the real JNI bridge, including end-to-end simulations of a real 1 Hz GPS run.
 * **48 sport types** with the correct display for each (min/km, min/100 m,
   km/h), metric or imperial units, best efforts with cross-run PR deltas, power
   curve and FTP, MET calories, and a grade-adjusted average in every summary.
@@ -141,7 +142,11 @@ wake lock, Bluetooth (for a chest strap). **No INTERNET.**
 # 1. Engine tests — no Android toolchain required
 cd core && cargo test
 
-# 2. APK (needs JDK 17, Android SDK + NDK 27, Rust targets)
+# 2. Kotlin + JNI tests — the same engine, built for this computer, called
+#    through the real JNI bridge from JUnit. No phone, no emulator.
+./gradlew testDebugUnitTest
+
+# 3. APK (needs JDK 17, Android SDK + NDK 27, Rust targets)
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 echo "sdk.dir=$ANDROID_HOME" > local.properties
 gradle assembleRelease   # or assembleDebug
@@ -156,6 +161,11 @@ the workstation.
 Gradle invokes cargo for all three ABIs and copies `librunmax.so` into `jniLibs`;
 there is no manual step. Per-ABI splits are enabled, with a universal APK kept for
 sideloading.
+
+The unit tests use the `cargoHost` task: the same `runmax-jni` crate is built for
+the host, and the test JVM loads it. That is how the recording path, the HUD
+strings, the saved card, the GPX export and the heart-rate payload parsing are
+checked without a device.
 
 ## Layout
 

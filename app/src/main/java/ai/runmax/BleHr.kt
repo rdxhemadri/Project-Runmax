@@ -60,6 +60,17 @@ class BleHr(
         return bonded.orEmpty().toList()
     }
 
+    /**
+     * A device name for a list row. `BluetoothDevice.name` throws
+     * `SecurityException` when BLUETOOTH_CONNECT is denied (Android 12+), and a
+     * strap picker must still open in that case.
+     */
+    fun label(d: BluetoothDevice): String = try {
+        d.name?.takeIf { it.isNotBlank() } ?: "Paired device"
+    } catch (e: SecurityException) {
+        "Paired device"
+    }
+
     private fun adapter(): BluetoothAdapter? {
         val mgr = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         return mgr?.adapter
@@ -282,7 +293,7 @@ class BleHr(
         gatt = null
     }
 
-    private companion object {
+    internal companion object {
         const val TAG = "RunmaxBle"
         val HR_SERVICE: UUID = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
         val HR_MEASUREMENT: UUID = UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb")

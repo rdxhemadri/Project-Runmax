@@ -71,6 +71,12 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        // The host tests only touch the pure Kotlin/JNI layer; Android calls in
+        // untouched classes return zero instead of throwing.
+        unitTests.isReturnDefaultValues = true
+    }
+
     // Drop the Play dependency metadata block from the APK; it is only read by
     // the installer and costs a few KB in every build.
     dependenciesInfo {
@@ -124,7 +130,24 @@ tasks.matching { it.name == "preBuild" }.configureEach {
     dependsOn("cargoBuildAll")
 }
 
+// Same engine, built for this computer, so the unit tests can load the real
+// library through the real JNI calls. No Android device or emulator is needed to
+// test the recording, analysis and export path.
+tasks.register<Exec>("cargoHost") {
+    group = "runmax"
+    description = "Build librunmax.so for the machine that runs the unit tests"
+    workingDir = rootProject.file("core")
+    environment("CARGO_TARGET_DIR", rootProject.file("core/target").absolutePath)
+    commandLine("cargo", "build", "-p", "runmax-jni", "--release")
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn("cargoHost")
+    systemProperty("java.library.path", rootProject.file("core/target/release").absolutePath)
+}
+
 dependencies {
-    // Intentionally empty. No Play Services: framework LocationManager is enough
-    // for a 1 Hz run recording and costs nothing in APK size or battery.
+    // Test only. The app itself has no dependency: no Play Services, because
+    // framework LocationManager is enough for a 1 Hz run recording.
+    testImplementation("junit:junit:4.13.2")
 }
