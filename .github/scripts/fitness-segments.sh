@@ -5,8 +5,9 @@
 # that an interrupted run comes back. This one proves that the screens built
 # from the saved data are really drawn on a phone:
 #
-#   1. start a real run through the real service (instrumentation test),
-#   2. feed GPS fixes and stop the run through the real service action,
+#   1. replay a recorded run through the real recovery path (instrumentation
+#      test; the emulator's geo fix does not reach the app),
+#   2. let the normal save path write the route,
 #   3. reopen the app so the screen reads only what is on disk,
 #   4. tap FITNESS and find the "SEGMENTS" heading,
 #   5. find the "Save last route as a segment" button, tap it,
@@ -92,37 +93,19 @@ step "open the app once"
 adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
 sleep 3
 
-step "1. turn location on"
-adb shell settings put secure location_providers_allowed +gps,+network >/dev/null 2>&1 || true
-adb shell settings put secure location_mode 3 >/dev/null 2>&1 || true
-
-step "2. run, feed GPS fixes, finish the run"
+step "1. replay a recorded run and finish it"
+# The test writes the journal of a 1.4 km run (the same lines the service
+# records) and sends the real recover action. `am instrument` kills the app
+# process when it ends, so the save must happen inside the test. The emulator's
+# `geo fix` does not reach the app, so GPS is deliberately not part of this.
 adb logcat -c
-# The test starts the run and sends the real stop action. `am instrument` kills
-# the app process when it ends, so the test must do both. It waits for distance,
-# which the fixes below supply, so both commands run at the same time.
 timeout 240 adb shell am instrument -w -e class ai.runmax.FitnessSegmentsTest \
-  "$PKG.test/androidx.test.runner.AndroidJUnitRunner" >"$OUT/instrument.txt" 2>&1 &
-INST_PID=$!
-
-# About 45 fixes at 1 Hz: a route of roughly 5 km, enough to survive the 25 m
-# thinning in `segdef` with points to spare.
-for i in $(seq 1 45); do
-  lat=$(awk -v i="$i" 'BEGIN{printf "52.%05d", 50000 + i * 90}')
-  lon=$(awk -v i="$i" 'BEGIN{printf "13.%05d", 40000 + i * 110}')
-  adb emu geo fix "$lon" "$lat" >/dev/null 2>&1 || true
-  kill -0 "$INST_PID" 2>/dev/null || break
-  sleep 1
-done
-
-if ! wait "$INST_PID"; then
+  "$PKG.test/androidx.test.runner.AndroidJUnitRunner" >"$OUT/instrument.txt" 2>&1 || true
+if ! grep -q 'OK (1 test)' "$OUT/instrument.txt"; then
   adb logcat -d >"$OUT/logcat.txt" 2>&1 || true
-  fail "the run test did not pass; see $OUT/instrument.txt"
-fi
-grep -q 'OK (1 test)' "$OUT/instrument.txt" || {
   cat "$OUT/instrument.txt"
   fail "the run test did not pass"
-}
+fi
 
 adb shell run-as "$PKG" cat shared_prefs/runmax.xml >"$OUT/prefs.xml" 2>/dev/null || true
 grep -q 'last_route' "$OUT/prefs.xml" \

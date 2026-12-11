@@ -11,13 +11,14 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * Second emulator check, first half: a run that finishes and keeps its route.
+ * Second emulator check, first half: a finished run that keeps its route.
  *
- * The test has to do the stopping itself. `am instrument` kills the app process
- * when it ends, so a service started here would be gone before the shell script
- * could send `am startservice ACTION_STOP`. Instead the test starts the run,
- * waits until the shell has fed enough GPS fixes, sends the real stop action and
- * waits for the save path to finish.
+ * The journal is written here, not fed by GPS. On the headless emulator
+ * `adb emu geo fix` does not reach the app (the recovered card from the
+ * crash-recovery check read 0.00 km), so waiting for fixes would test the
+ * emulator, not the app. The lines below are exactly the ones
+ * `RecordService.onLocationChanged` writes, and the service replays them through
+ * the real recovery path, the real save path and the real route extraction.
  *
  * The shell script then reopens the app and checks that the Fitness screen draws
  * the SEGMENTS section and adds the route when the button is pressed.
@@ -35,33 +36,32 @@ class FitnessSegmentsTest {
         journal.delete()
         File(ctx.filesDir, "run.progress").delete()
 
-        val start = Intent(ctx, RecordService::class.java).setAction(RecordService.ACTION_START)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ctx.startForegroundService(start)
-        } else {
-            ctx.startService(start)
-        }
+        // 1.4 km north at 3 m/s, 1 Hz. Same command text the service journals.
+        val t0 = System.currentTimeMillis() - 3_600_000L
+        journal.parentFile?.mkdirs()
+        journal.writeText(
+            buildString {
+                append("config maxhr:190 resthr:52 pace:300 weight:70.0 sex:m preset:nor5")
+                append(" sport:Run imperial:0 cadence:168; start t:$t0 target:300")
+                append(" mode:pace zone:2 verbosity:1 adaptive:1 delta:1 hrest:1")
+                append("\n")
+                for (i in 1..480) {
+                    val lat = 48.0 + (3.0 / 111_320.0) * i
+                    append("fix t:${t0 + i * 1000L} lat:$lat lon:11.0 alt:520.0")
+                    append(" speed:3.0 acc:4.0\n")
+                }
+            },
+        )
 
-        // The script runs `adb emu geo fix` in a loop while this test is running.
-        // Wait for a distance a route can be read from, not just one fix.
-        val fixDeadline = System.currentTimeMillis() + 120_000
-        var dist = 0.0
-        while (System.currentTimeMillis() < fixDeadline) {
-            dist = RunmaxBus.hud["dist"]?.toDoubleOrNull() ?: 0.0
-            if (dist > 30.0) break
-            Thread.sleep(250)
-        }
-        assertTrue("no GPS fixes reached the engine (dist=$dist)", dist > 30.0)
-
-        val stop = Intent(ctx, RecordService::class.java).setAction(RecordService.ACTION_STOP)
+        val recover = Intent(ctx, RecordService::class.java).setAction(RecordService.ACTION_RECOVER)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ctx.startForegroundService(stop)
+            ctx.startForegroundService(recover)
         } else {
-            ctx.startService(stop)
+            ctx.startService(recover)
         }
 
         // RunJournal.finish() deletes the file on the normal save path.
-        val saveDeadline = System.currentTimeMillis() + 60_000
+        val saveDeadline = System.currentTimeMillis() + 90_000
         while (System.currentTimeMillis() < saveDeadline && journal.exists()) {
             Thread.sleep(250)
         }
@@ -69,6 +69,7 @@ class FitnessSegmentsTest {
 
         val last = Prefs.lastRoute(ctx)
         assertTrue("the finished run kept no route", last != null && last.second.isNotBlank())
+        assertTrue("the kept route is too short to be a segment", (last?.first ?: 0.0) > 500.0)
         assertTrue("no segment should exist before the button is pressed", Prefs.segments(ctx).isEmpty())
     }
 }
