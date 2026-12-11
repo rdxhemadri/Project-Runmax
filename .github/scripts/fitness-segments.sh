@@ -73,21 +73,17 @@ adb install -r -t -g app/build/outputs/apk/debug/app-universal-debug.apk
 adb install -r -t -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell pm list packages | grep -q "^package:$PKG$" || fail "$PKG is not installed"
 
-step "grant the permissions the run path needs"
-adb shell pm grant "$PKG" android.permission.ACCESS_FINE_LOCATION
-adb shell pm grant "$PKG" android.permission.ACCESS_COARSE_LOCATION
-adb shell pm grant "$PKG" android.permission.ACTIVITY_RECOGNITION >/dev/null 2>&1 || true
-adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
-adb shell pm grant "$PKG" android.permission.BLUETOOTH_SCAN >/dev/null 2>&1 || true
-adb shell pm grant "$PKG" android.permission.BLUETOOTH_CONNECT >/dev/null 2>&1 || true
-
-# A clean athlete: one run, one route, no segments yet.
+# A clean athlete: one run, one route, no segments yet. `pm clear` also drops
+# every permission, so all of them are granted again below; otherwise Android 12+
+# asks for Nearby devices and the system dialog covers the app.
 step "start from empty settings"
 adb shell pm clear "$PKG" >/dev/null || true
 adb shell pm grant "$PKG" android.permission.ACCESS_FINE_LOCATION
 adb shell pm grant "$PKG" android.permission.ACCESS_COARSE_LOCATION
 adb shell pm grant "$PKG" android.permission.ACTIVITY_RECOGNITION >/dev/null 2>&1 || true
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+adb shell pm grant "$PKG" android.permission.BLUETOOTH_SCAN >/dev/null 2>&1 || true
+adb shell pm grant "$PKG" android.permission.BLUETOOTH_CONNECT >/dev/null 2>&1 || true
 
 step "open the app once"
 adb shell am start -W -n "$PKG/.MainActivity" >/dev/null
@@ -121,8 +117,11 @@ sleep 3
 dump "$OUT/main.xml"
 adb exec-out screencap -p >"$OUT/fitness-0-main.png" || true
 
-read -r FIT_X FIT_Y < <(tap_point "$OUT/main.xml" "fitness")
-[ -n "${FIT_X:-}" ] || fail 'the main screen has no "FITNESS" button'
+read -r FIT_X FIT_Y < <(tap_point "$OUT/main.xml" "fitness") || true
+if [ -z "${FIT_X:-}" ]; then
+  adb exec-out screencap -p >"$OUT/fitness-0-main.png" || true
+  fail 'the main screen has no "FITNESS" button (is a dialog covering it?)'
+fi
 
 step "4. tap FITNESS and find the SEGMENTS section"
 adb shell input tap "$FIT_X" "$FIT_Y"
@@ -151,7 +150,7 @@ echo 'segments section found: heading and button are drawn'
 
 # The button sits above the heading in the source order? No: heading, list,
 # button. Re-read the dump so the tap uses the current scroll position.
-read -r SAVE_X SAVE_Y < <(tap_point "$OUT/fitness-1.xml" "Save last route as a segment")
+read -r SAVE_X SAVE_Y < <(tap_point "$OUT/fitness-1.xml" "Save last route as a segment") || true
 [ -n "${SAVE_X:-}" ] || fail "could not find the coordinates of the save button"
 
 step "5. tap the save button"
