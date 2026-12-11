@@ -157,6 +157,7 @@ gradle assembleRelease   # or assembleDebug
 ```
 
 Install and on-phone checks: [`docs/08-install-and-codespaces.md`](docs/08-install-and-codespaces.md).
+Using the app day to day: [`docs/10-how-to-use.md`](docs/10-how-to-use.md).
 A dev container (`.devcontainer/`) gives the same build in GitHub Codespaces,
 including `tools/dex/` for the APK analysis, so nothing has to be installed on
 the workstation.

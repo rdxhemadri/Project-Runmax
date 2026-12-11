@@ -178,6 +178,11 @@ class RecordService : Service(), LocationListener, SensorEventListener {
      * the normal save path runs unchanged.
      */
     private fun recoverRun() {
+        // A service started with startForegroundService must post its
+        // notification within five seconds, even when it stops itself straight
+        // away. Android 12+ kills the process otherwise, and the recovery would
+        // crash instead of saving the run.
+        startForeground(NOTIFICATION_ID, buildNotification("Recovering", "Saving the unfinished run…"))
         if (!journal.hasPending()) {
             stopSelf()
             return
