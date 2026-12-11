@@ -1,0 +1,47 @@
+name: Bug report
+description: Something does not work on a phone or in the build.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Prefer a small, exact report over a long one. Do not paste private data:
+        GPX files contain your home address.
+  - type: input
+    id: version
+    attributes:
+      label: Runmax version
+      description: From the APK name or the release page.
+      placeholder: "0.3.0"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Phone and Android version
+      placeholder: "Pixel 4a, Android 13 (API 33)"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you expected, what you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: logcat
+    attributes:
+      label: Logcat (optional)
+      description: Output of `adb logcat -d | grep -i runmax`.
+      render: text
+  - type: checkboxes
+    id: permissions
+    attributes:
+      label: Permissions granted
+      options:
+        - label: Location (while in use)
+        - label: Notifications
+        - label: Physical activity
+        - label: Bluetooth (only for a heart-rate strap)

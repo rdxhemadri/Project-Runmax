@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Build and install guide
+    url: https://github.com/rdxhemadri/Project-Runmax/blob/main/docs/08-install-and-codespaces.md
+    about: Build the APK, use Codespaces, or install on a phone.

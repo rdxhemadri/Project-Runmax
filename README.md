@@ -15,7 +15,8 @@ loud — whether to **push, hold, or ease**.
 * **141 Rust tests** and **20 JUnit tests** that drive the same engine through
   the real JNI bridge, including end-to-end simulations of a real 1 Hz GPS run.
 * **Segments without a server:** a finished run's route becomes a segment, and
-  every later run is matched against it for a time and a best.
+  every later run is matched against it for a time and a best. Drawn on the
+  Fitness screen and checked on a real emulator screen in CI.
 * **48 sport types** with the correct display for each (min/km, min/100 m,
   km/h), metric or imperial units, best efforts with cross-run PR deltas, power
   curve and FTP, MET calories, and a grade-adjusted average in every summary.
@@ -189,18 +190,47 @@ tools/dex/            dependency-free DEX string/class reader (Python)
 Working: recording with GNSS filtering and auto-pause, the full coach (delta,
 six zones, adaptive target, zone discipline), 12 workouts, BLE heart-rate
 pairing, GPX/CSV export, zone models, load/readiness maths, VDOT paces, best
-efforts with PR deltas across runs, crash recovery of an interrupted run, and the
-Android build including R8 release shrinking.
+efforts with PR deltas across runs, local segments, crash recovery of an
+interrupted run, and the Android build including R8 release shrinking.
 
 Not yet: segment leaderboards (needs other athletes' data), barometric altitude
-wiring, release signing, localisation of cue strings.
+wiring, release signing, localisation of cue strings, Health Connect export. See
+[`docs/09-roadmap.md`](docs/09-roadmap.md).
 
-**Not verified:** the app was built and its manifest inspected, but it was **not
-run on a physical device or emulator** here. Permission dialogs, TTS output,
-location callbacks, the notification and BLE pairing are compiled, not observed.
-See the limitations section of
+**Verified on an emulator, not on a phone.** Two GitHub Actions jobs run the real
+APK on Android 7 (API 24) and Android 14 (API 34):
+
+* *crash recovery* — start a run, `am force-stop`, reopen, the "Unfinished run"
+dialog must be on screen, press "Save it", the journal must be gone;
+* *fitness segments* — record a run, stop it, reopen, tap FITNESS, the SEGMENTS
+heading and the "Save last route as a segment" button must be drawn, and the
+saved route must appear in the list.
+
+Both upload screenshots and `uiautomator` dumps as artifacts. Still unobserved:
+TTS voice output and BLE strap pairing (no strap, no audio on a headless
+emulator), and any physical phone. See
 [`docs/04-architecture.md`](docs/04-architecture.md) and
 [`docs/06-performance-and-re.md`](docs/06-performance-and-re.md).
+
+## Contribute
+
+This is a normal open-source project: issues, pull requests, MIT licence. Read
+[`CONTRIBUTING.md`](CONTRIBUTING.md) for the build, the rules and a list of good
+first issues. [`docs/09-roadmap.md`](docs/09-roadmap.md) is the open work and the
+list of things that were decided against, with the reason.
+
+The rules that keep it usable: Rust first, no copied code or assets, every
+number from a published source, old phones stay supported.
+
+```bash
+cd core && cargo test            # engine
+./gradlew testDebugUnitTest      # the same engine through JNI
+./gradlew assembleDebug          # APK
+```
+
+Every pull request runs those two test commands (`.github/workflows/checks.yml`).
+A push to `main` also runs both emulator checks. No phone is needed to work on
+the project.
 
 ## Licence
 

@@ -1,8 +1,11 @@
 name: Emulator crash recovery
 
-# Runs the app on a headless emulator and drives the crash-recovery flow with
-# adb: start a run, force-stop the app, reopen it, check the "Unfinished run"
-# dialog, press "Save it", check the run was saved.
+# Runs the app on a headless emulator twice.
+#
+#   recovery: start a run, force-stop, reopen, check the "Unfinished run"
+#             dialog, press "Save it", check the run was saved.
+#   fitness:  record a run, stop it, reopen, tap FITNESS, check the SEGMENTS
+#             heading, the save-route button and the saved route on screen.
 #
 # Android 7 (API 24) and Android 14 (API 34) are both checked, because the
 # service and the permission rules differ on each side of API 26/31/33.
@@ -15,6 +18,7 @@ on:
       - "core/**"
       - ".github/workflows/emulator-crash-recovery.yml"
       - ".github/scripts/crash-recovery.sh"
+      - ".github/scripts/fitness-segments.sh"
   workflow_dispatch:
 
 concurrency:
@@ -118,6 +122,101 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: crash-recovery-api${{ matrix.api-level }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Second check: the screen built from saved data. The recovery job proves an
+  # interrupted run comes back; this one records a run, opens FITNESS and looks
+  # for the SEGMENTS heading, the save-route button and the saved route. Without
+  # it the segment feature is only unit-tested, never drawn.
+  fitness:
+    name: fitness segments on API ${{ matrix.api-level }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        api-level: [24, 34]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Rust toolchain with the Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Android SDK packages
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >-
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;27.0.12077973
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            core/target
+          key: cargo-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: cargo-
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Build the app and the test APK
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if ./gradlew assembleDebug assembleDebugAndroidTest --no-daemon --stacktrace; then
+              exit 0
+            fi
+            echo "build attempt $attempt failed; Maven Central answers 429 when busy, retrying"
+            sleep 60
+          done
+          exit 1
+
+      - name: Start the emulator and open the Fitness screen
+        uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: default
+          arch: x86_64
+          disable-animations: true
+          emulator-boot-timeout: 600
+          disable-linux-hw-accel: false
+          emulator-options: >-
+            -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+            -camera-back none -camera-front none -no-snapshot
+          script: OUT_DIR=out bash .github/scripts/fitness-segments.sh
+
+      - name: Keep the screen dumps, screenshots and logcat
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fitness-segments-api${{ matrix.api-level }}
           path: out/
           if-no-files-found: warn
           retention-days: 14

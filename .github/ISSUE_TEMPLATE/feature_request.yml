@@ -1,0 +1,41 @@
+name: Feature request
+description: Ask for a feature, or take one from the roadmap.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The app is deliberately small: one screen, Rust engine, no network, no
+        database. A feature that needs a server, an account or Play Services
+        will be closed, with a reason, rather than merged.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you unable to do today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: The smallest version that helps
+      description: Which screen, which number, which command?
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Where does it belong?
+      options:
+        - Rust engine (maths or recording logic)
+        - Android shell (screen, service, sensor)
+        - Docs or tests
+        - Not sure
+  - type: textarea
+    id: source
+    attributes:
+      label: Formula or source (only for analysis features)
+      description: |
+        Numbers must come from a published paper, a standard, or the open
+        format. Name it. "Strava does it this way" is not a source.
