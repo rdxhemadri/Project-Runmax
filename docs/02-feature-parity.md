@@ -86,7 +86,8 @@ designed, not yet coded · **no** = deliberately excluded (reason given).
 | Feature | Runmax |
 |---|---|
 | Feed, kudos, comments, clubs, challenges, group events | no | needs a backend and a moderation surface |
-| Segments + Live Segments + Local Legends | no | leaderboards, KOM/QOM and Local Legends need a server with other athletes' data; a local GPX segment matcher would be a new subsystem, not a formula |
+| **Segments (your own routes)** | shipped | `segment.rs`: a finished run's route is thinned to ~400 points and kept; every later run is matched against it by projecting the track onto the route (25 m tolerance, 90 % coverage, forward only) and the fastest pass is the best time. Shown on the Fitness screen. |
+| Segments with leaderboards, Live Segments, Local Legends | no | KOM/QOM and Local Legends need a server with other athletes' data |
 | Route builder, community routes, heatmaps | no | need Strava's aggregate activity dataset |
 | Beacon / live location sharing | no | safety-relevant; doing it badly is worse than not doing it |
 | Heatmaps, suggested routes, 3-D flyover | no | server/data product |

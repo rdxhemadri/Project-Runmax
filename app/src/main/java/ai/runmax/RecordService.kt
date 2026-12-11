@@ -40,6 +40,8 @@ object RunmaxBus {
     @Volatile var extras: Map<String, String> = emptyMap()
     /** Improvements over stored PRs for the last run, seconds by distance. */
     @Volatile var prDeltas: Map<String, Double> = emptyMap()
+    /** Saved-route results for the last run, then shown on the Fitness screen. */
+    @Volatile var segmentLines: List<String> = emptyList()
 
     var listener: ((Hud) -> Unit)? = null
 
@@ -408,6 +410,8 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         // One tiny record per run powers the fitness trend; no database.
         Prefs.addRun(this, reply.summary["effort"]?.toDoubleOrNull() ?: 0.0)
         saveActivity()
+        rememberRoute()
+        matchSegments()
         // Saved: the journal has no further purpose.
         journal.finish()
         bleHr?.disconnect()
@@ -419,6 +423,49 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         stopForeground(true)
         stopSelf()
     }
+
+    /**
+     * Keep the route of this run, thinned by Rust, so the Fitness screen can
+     * turn it into a segment.
+     */
+    private fun rememberRoute() {
+        try {
+            val out = engine.raw("segdef name:Route min:25")
+            val line = out.lineSequence().firstOrNull { it.startsWith("segdef|") } ?: return
+            val dist = Regex("dist=([0-9.]+)").find(line)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+            val pts = line.substringAfter("pts=", "")
+            if (pts.isNotBlank()) Prefs.saveLastRoute(this, dist, pts)
+        } catch (e: Exception) {
+            Log.e(TAG, "could not keep the route", e)
+        }
+    }
+
+    /**
+     * Match every saved route against this run. The engine does the geometry;
+     * the shell keeps the best time, which is the only memory a segment needs.
+     */
+    private fun matchSegments() {
+        val segs = Prefs.segments(this)
+        if (segs.isEmpty()) return
+        val lines = mutableListOf<String>()
+        for (s in segs) {
+            try {
+                val out = engine.raw("segmatch pts:${s.pts}")
+                val line = out.lineSequence().firstOrNull { it.startsWith("segmatch|") } ?: continue
+                if (!line.contains("found=1")) continue
+                val time = Regex("time=([0-9.]+)").find(line)
+                    ?.groupValues?.get(1)?.toDoubleOrNull() ?: continue
+                val pr = Prefs.setSegmentBest(this, s.name, time)
+                lines.add(s.name + "  " + clock(time) + if (pr) "  PR" else "")
+            } catch (e: Exception) {
+                Log.e(TAG, "segment ${s.name} failed", e)
+            }
+        }
+        RunmaxBus.segmentLines = lines
+    }
+
+    private fun clock(sec: Double): String =
+        String.format(Locale.US, "%d:%02d", (sec / 60).toInt(), (sec % 60).toInt())
 
     /** GPX is written by Rust; Kotlin only picks the directory. */
     private fun saveActivity() {

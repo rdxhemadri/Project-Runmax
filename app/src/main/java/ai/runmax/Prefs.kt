@@ -43,6 +43,9 @@ object Prefs {
     private const val FILE = "runmax"
     private const val KEY_HIST = "hist"
     private const val KEY_PRS = "prs"
+    private const val KEY_SEGMENTS = "segments"
+    private const val KEY_LAST_ROUTE = "last_route"
+    private const val MAX_SEGMENTS = 20
     private val EFFORT_KEYS = listOf("1_km", "1_mile", "5_km", "10_km")
     private lateinit var sp: SharedPreferences
 
@@ -155,6 +158,80 @@ object Prefs {
             .putString(KEY_PRS, prs.entries.joinToString(",") { "${it.key}=${it.value}" })
             .apply()
         return deltas
+    }
+
+    /**
+     * A route kept from a finished run. `pts` is the engine's `lat,lon,...`
+     * list, `bestSeconds` the fastest matched pass over it (0 = never matched).
+     */
+    data class SavedSegment(val name: String, val bestSeconds: Double, val pts: String)
+
+    /** Local segments, oldest first. A few KB of text, no database. */
+    fun segments(context: Context): List<SavedSegment> {
+        init(context)
+        val text = sp.getString(KEY_SEGMENTS, "") ?: return emptyList()
+        return text.split('\n').mapNotNull { line ->
+            val f = line.split('\t')
+            if (f.size != 3) null
+            else SavedSegment(f[0], f[1].toDoubleOrNull() ?: 0.0, f[2])
+        }
+    }
+
+    private fun writeSegments(list: List<SavedSegment>) {
+        sp.edit()
+            .putString(
+                KEY_SEGMENTS,
+                list.joinToString("\n") { "${it.name}\t${it.bestSeconds}\t${it.pts}" },
+            )
+            .apply()
+    }
+
+    /** Add a route, replacing one with the same name. Empty routes are ignored. */
+    fun addSegment(context: Context, name: String, pts: String) {
+        init(context)
+        if (pts.isBlank()) return
+        val clean = name.replace('\t', ' ').replace('\n', ' ').ifBlank { "Route" }
+        val list = segments(context).filter { it.name != clean }.toMutableList()
+        list.add(SavedSegment(clean, 0.0, pts))
+        writeSegments(list.takeLast(MAX_SEGMENTS))
+    }
+
+    /**
+     * Keep the time when it beats the stored one. Returns true on a new best, so
+     * the saved card can say PR instead of just showing a time.
+     */
+    fun setSegmentBest(context: Context, name: String, seconds: Double): Boolean {
+        init(context)
+        if (seconds <= 0.0) return false
+        val list = segments(context)
+        val i = list.indexOfFirst { it.name == name }
+        if (i < 0) return false
+        val old = list[i]
+        if (old.bestSeconds > 0.0 && old.bestSeconds <= seconds) return false
+        val copy = list.toMutableList()
+        copy[i] = old.copy(bestSeconds = seconds)
+        writeSegments(copy)
+        return true
+    }
+
+    /**
+     * The route of the last finished run, so the Fitness screen can turn it into
+     * a segment later (the engine that recorded it is already gone).
+     */
+    fun saveLastRoute(context: Context, distM: Double, pts: String) {
+        init(context)
+        sp.edit().putString(KEY_LAST_ROUTE, String.format(Locale.US, "%.0f|%s", distM, pts)).apply()
+    }
+
+    fun lastRoute(context: Context): Pair<Double, String>? {
+        init(context)
+        val text = sp.getString(KEY_LAST_ROUTE, "") ?: return null
+        val bar = text.indexOf('|')
+        if (bar <= 0) return null
+        val dist = text.substring(0, bar).toDoubleOrNull() ?: return null
+        val pts = text.substring(bar + 1)
+        if (pts.isBlank()) return null
+        return dist to pts
     }
 
     fun save(context: Context, c: RunConfig) {

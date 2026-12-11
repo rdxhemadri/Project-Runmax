@@ -1069,6 +1069,54 @@ impl Session {
                     }
                     out.push_str("ok\n");
                 }
+                "segdef" => {
+                    // The route of the run in memory, thinned to a few hundred
+                    // points so the shell can keep it in SharedPreferences.
+                    let name = kv.get("name").copied().unwrap_or("Route");
+                    let spacing = f("min").unwrap_or(25.0);
+                    let latlon: Vec<(f64, f64)> = self
+                        .activity
+                        .samples
+                        .iter()
+                        .filter(|s| s.lat != 0.0 && s.lon != 0.0)
+                        .map(|s| (s.lat, s.lon))
+                        .collect();
+                    let seg = crate::segment::Segment::new(
+                        name,
+                        crate::segment::downsample(&latlon, spacing, 400),
+                    );
+                    out.push_str(&format!(
+                        "segdef|name={};dist={:.0};pts={}\n",
+                        seg.name.replace(';', " "),
+                        seg.length_m(),
+                        seg.to_point_list()
+                    ));
+                }
+                "segmatch" => {
+                    // Match a saved route against the run in memory. The shell
+                    // stores the best time; the engine stays stateless here.
+                    let pts = crate::segment::Segment::parse_points(
+                        kv.get("pts").copied().unwrap_or(""),
+                    );
+                    let seg = crate::segment::Segment::new(
+                        kv.get("name").copied().unwrap_or("Route"),
+                        pts,
+                    );
+                    let tol = f("tol").unwrap_or(crate::segment::DEFAULT_TOLERANCE_M);
+                    let track: Vec<(i64, f64, f64, f64)> = self
+                        .activity
+                        .samples
+                        .iter()
+                        .map(|s| (s.t_ms, s.lat, s.lon, s.dist_m))
+                        .collect();
+                    match crate::segment::match_track(&track, &seg, tol) {
+                        Some(m) => out.push_str(&format!(
+                            "segmatch|found=1;time={:.1};dist={:.0};start={:.1};end={:.1}\n",
+                            m.time_s, m.distance_m, m.start_s, m.end_s
+                        )),
+                        None => out.push_str("segmatch|found=0\n"),
+                    }
+                }
                 "paces" => {
                     // A race result if given, else the athlete's threshold pace
                     // (LT2 is by definition a ~60 min effort), so the screen

@@ -628,6 +628,48 @@ class MainActivity : Activity() {
         )
         box.addView(fitnessView)
 
+        section("SEGMENTS (your own routes)")
+        val segView = body("")
+        fun renderSegments() {
+            val segs = Prefs.segments(this)
+            segView.text = if (segs.isEmpty()) {
+                "No saved route yet.\nFinish a run, then press the button below."
+            } else {
+                segs.joinToString("\n") { s ->
+                    "%-14s %s".format(
+                        Locale.US,
+                        s.name,
+                        if (s.bestSeconds > 0.0) clock(s.bestSeconds) else "--:--",
+                    )
+                }
+            }
+        }
+        renderSegments()
+        box.addView(segView)
+        box.addView(Button(this).apply {
+            text = "Save last route as a segment"
+            textSize = 14f
+            setOnClickListener {
+                val last = Prefs.lastRoute(this@MainActivity)
+                if (last == null) {
+                    segView.text = "No finished run yet. Finish one first."
+                } else {
+                    val name = "Route " + (Prefs.segments(this@MainActivity).size + 1)
+                    Prefs.addSegment(this@MainActivity, name, last.second)
+                    renderSegments()
+                }
+            }
+        })
+        if (RunmaxBus.segmentLines.isNotEmpty()) {
+            box.addView(body("\nLast run:\n" + RunmaxBus.segmentLines.joinToString("\n")))
+        }
+        box.addView(TextView(this).apply {
+            text = "Matched from your GPS track. Times are your own, no leaderboard."
+            setTextColor(MUTED)
+            textSize = 12f
+            setPadding(0, dp(4), 0, 0)
+        })
+
         section("LAST RUN: BEST EFFORTS")
         val ex = RunmaxBus.extras
         val efforts = listOf(
