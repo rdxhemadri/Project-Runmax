@@ -169,21 +169,34 @@ class MainActivity : Activity() {
             isEnabled = false
             setOnClickListener { send(RecordService.ACTION_STOP) }
         }
-        val settingsButton = Button(this).apply {
-            text = "SETTINGS"
+        buttons.addView(primaryButton, weight())
+        buttons.addView(stopButton, weight())
+        root.addView(buttons)
+
+        // A second row keeps every button readable on a small, old phone.
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val logButton = Button(this).apply {
+            text = "LOG"
             textSize = 14f
-            setOnClickListener { showSettings() }
+            setOnClickListener { showTrainingLog() }
         }
         val insightsButton = Button(this).apply {
             text = "FITNESS"
             textSize = 14f
             setOnClickListener { showInsights() }
         }
-        buttons.addView(primaryButton, weight())
-        buttons.addView(stopButton, weight())
-        buttons.addView(insightsButton, weight())
-        buttons.addView(settingsButton, weight())
-        root.addView(buttons)
+        val settingsButton = Button(this).apply {
+            text = "SETTINGS"
+            textSize = 14f
+            setOnClickListener { showSettings() }
+        }
+        nav.addView(logButton, weight())
+        nav.addView(insightsButton, weight())
+        nav.addView(settingsButton, weight())
+        root.addView(nav)
         return ScrollView(this).apply { addView(root) }
     }
 
@@ -282,6 +295,14 @@ class MainActivity : Activity() {
                 if (wSteps > 0) {
                     append("WORKOUT  ${ex["wontarget"]}/${ex["wsteps"]} on target")
                     append(" (${ex["wpct"]}%)\n")
+                }
+                val spl = ex["splits"].orEmpty()
+                if (spl.isNotEmpty()) {
+                    append("SPLITS  ")
+                    append(spl.split('_').joinToString("  ") { part ->
+                        clock(part.substringAfter('-').toDoubleOrNull() ?: 0.0)
+                    })
+                    append("\n")
                 }
                 if (cad > 0) append(String.format(Locale.US, "CAD  %.0f spm\n", cad))
                 if (decoup > 0) {
@@ -395,6 +416,11 @@ class MainActivity : Activity() {
         val weight = field(box, "Weight kg", cfg.weight.toString())
         val cadence = field(box, "Target cadence", cfg.cadence.toString())
         val goalKm = field(box, "Goal distance km (0 = none)", (cfg.goalMeters / 1000).toString())
+        val weekGoalKm = field(
+            box,
+            "Weekly distance goal km (0 = none, shown in the training log)",
+            (cfg.weekGoalMeters / 1000.0).toString(),
+        )
         val zones = field(box, "HR zones: nor5 / hr7 / lthr", cfg.preset)
         val mode = field(box, "Mode: pace / hr / free", cfg.mode)
         val verbosity = field(box, "Coach: 0 minimal, 1 standard, 2 coach, 3 chatty", cfg.verbosity.toString())
@@ -497,6 +523,8 @@ class MainActivity : Activity() {
                         weight = weight.text.toString().toDoubleOrNull() ?: cfg.weight,
                         cadence = cadence.text.toString().toIntOrNull() ?: cfg.cadence,
                         goalMeters = (goalKm.text.toString().toDoubleOrNull() ?: 0.0).toInt() * 1000,
+                        weekGoalMeters =
+                            ((weekGoalKm.text.toString().toDoubleOrNull() ?: 0.0) * 1000).toInt(),
                         preset = zones.text.toString().trim().ifEmpty { cfg.preset },
                         mode = mode.text.toString().trim().ifEmpty { cfg.mode },
                         verbosity = verbosity.text.toString().toIntOrNull() ?: cfg.verbosity,
@@ -735,6 +763,221 @@ class MainActivity : Activity() {
             .setPositiveButton("Close", null)
             .setOnDismissListener { engine.close() }
             .show()
+    }
+
+    /**
+     * Week / month / year / all-time recap from the saved run records, plus the
+     * personal records and the recent runs. Rust computes every number; this
+     * method formats and places it. No account and no upload.
+     */
+    private fun showTrainingLog() {
+        val engine = ai.runmax.core.Engine()
+        val cfg = Prefs.load(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+        }
+        val content = TextView(this).apply {
+            setTextColor(FG)
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setLineSpacing(dp(4).toFloat(), 1f)
+        }
+        var period = "week"
+        fun render() {
+            val out = engine.raw(
+                "recap period:$period ref:${System.currentTimeMillis() / 86_400_000L} " +
+                    "runs:${Prefs.runRecordsParam(this)}",
+            )
+            content.text = formatRecap(out, period, cfg)
+        }
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((key, label) in listOf(
+            "week" to "WEEK",
+            "month" to "MONTH",
+            "year" to "YEAR",
+            "all" to "ALL",
+        )) {
+            tabs.addView(Button(this).apply {
+                text = label
+                textSize = 12f
+                setOnClickListener {
+                    period = key
+                    render()
+                }
+            }, weight())
+        }
+        box.addView(tabs)
+        box.addView(content)
+        box.addView(TextView(this).apply {
+            text = "Stored on this phone only. No account, no upload."
+            setTextColor(MUTED)
+            textSize = 11f
+            setPadding(0, dp(8), 0, 0)
+        })
+        render()
+
+        AlertDialog.Builder(this)
+            .setTitle("Training log")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Close", null)
+            .setOnDismissListener { engine.close() }
+            .show()
+    }
+
+    private fun formatRecap(out: String, period: String, cfg: RunConfig): String {
+        val lines = out.lineSequence().filter { it.isNotEmpty() }.toList()
+        val r = fieldsOf(lines.firstOrNull { it.startsWith("recap|") } ?: "")
+        if (r.isEmpty()) return "The engine could not read the run history."
+
+        fun distText(m: Double): String = if (cfg.imperial) {
+            String.format(Locale.US, "%.1f mi", m / 1609.344)
+        } else {
+            String.format(Locale.US, "%.1f km", m / 1000.0)
+        }
+        fun barDist(line: String): Double =
+            line.substringAfter('|').split(';').getOrNull(1)?.toDoubleOrNull() ?: 0.0
+
+        val dist = r["dist"]?.toDoubleOrNull() ?: 0.0
+        val timeS = r["time"]?.toDoubleOrNull() ?: 0.0
+        val elev = r["elev"]?.toDoubleOrNull() ?: 0.0
+        val cal = r["cal"]?.toDoubleOrNull() ?: 0.0
+        val effort = r["effort"]?.toDoubleOrNull() ?: 0.0
+        val paceS = r["pace"]?.toDoubleOrNull() ?: 0.0
+        val active = r["active"]?.toIntOrNull() ?: 0
+        val runs = r["runs"]?.toIntOrNull() ?: 0
+        val prevDist = r["prev_dist"]?.toDoubleOrNull() ?: 0.0
+        val prevTime = r["prev_time"]?.toDoubleOrNull() ?: 0.0
+        val streak = r["streak"]?.toIntOrNull() ?: 0
+        val bestWeek = r["best_week"]?.toDoubleOrNull() ?: 0.0
+        val longest = r["longest"]?.toDoubleOrNull() ?: 0.0
+
+        val sb = StringBuilder()
+        sb.append(r["label"] ?: period).append("\n")
+        sb.append("_".repeat(30)).append("\n")
+        sb.append("Distance  ").append(distText(dist)).append("\n")
+        sb.append("Time      ").append(clock(timeS)).append("\n")
+        sb.append("Runs      ").append(runs)
+        sb.append("   Active ").append(active).append(" day(s)\n")
+        if (elev > 0) sb.append(String.format(Locale.US, "Elevation %.0f m\n", elev))
+        if (cal > 0) sb.append(String.format(Locale.US, "Calories  %.0f\n", cal))
+        if (effort > 0) sb.append(String.format(Locale.US, "Effort    %.0f\n", effort))
+        if (paceS > 0) {
+            val shown = if (cfg.imperial) paceS * 1.609344 else paceS
+            sb.append("Avg pace  ").append(pace(shown))
+                .append(if (cfg.imperial) " /mi\n" else " /km\n")
+        }
+        if (longest > 0.0) {
+            sb.append("Longest   ").append(distText(longest))
+                .append(" (").append(r["longest_sport"] ?: "Run").append(")\n")
+        }
+        if (streak > 0) sb.append("Streak    ").append(streak).append(" day(s)\n")
+        if (bestWeek > 0.0) sb.append("Best week ").append(distText(bestWeek)).append("\n")
+
+        if (period != "all" && dist > 0.0) {
+            sb.append("vs last   ")
+            if (prevDist > 0.0) {
+                sb.append(String.format(Locale.US, "%+.0f%% distance", (dist - prevDist) / prevDist * 100.0))
+                if (prevTime > 0.0) {
+                    sb.append(String.format(Locale.US, "   %+.0f%% time", (timeS - prevTime) / prevTime * 100.0))
+                }
+            } else {
+                sb.append("no run in the period before")
+            }
+            sb.append("\n")
+        }
+        if (period == "week" && cfg.weekGoalMeters > 0) {
+            sb.append(String.format(
+                Locale.US,
+                "Goal %.1f km: %.0f%%\n",
+                cfg.weekGoalMeters / 1000.0,
+                dist / cfg.weekGoalMeters * 100.0,
+            ))
+        }
+
+        val bars = lines.filter { it.startsWith("bar|") }
+        if (bars.isNotEmpty()) {
+            sb.append("\n").append(
+                when (period) {
+                    "week" -> "BY DAY\n"
+                    "month" -> "BY WEEK\n"
+                    else -> "BY MONTH\n"
+                },
+            )
+            val max = bars.maxOfOrNull { barDist(it) } ?: 0.0
+            for (line in bars) {
+                val label = line.substringAfter('|').substringBefore(';')
+                val d = barDist(line)
+                if (d <= 0.0) {
+                    sb.append(String.format(Locale.US, "%-5s .\n", label))
+                    continue
+                }
+                val n = if (max > 0.0) ((d / max) * 12.0).toInt().coerceIn(1, 12) else 1
+                sb.append(String.format(Locale.US, "%-5s %-12s %s\n", label, "#".repeat(n), distText(d)))
+            }
+        }
+
+        val sports = lines.filter { it.startsWith("sport|") }
+        if (sports.isNotEmpty()) {
+            sb.append("\nBY SPORT\n")
+            for (line in sports) {
+                val f = line.substringAfter('|').split(';')
+                val sport = f.getOrNull(0) ?: "Run"
+                val d = f.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+                val t = f.getOrNull(2)?.toDoubleOrNull() ?: 0.0
+                val n = f.getOrNull(3)?.toIntOrNull() ?: 0
+                sb.append(String.format(Locale.US, "%-6s %s  %s  (%d)\n", sport, distText(d), clock(t), n))
+            }
+        }
+
+        val prs = Prefs.personalRecords(this).entries.sortedBy { it.key }
+        if (prs.isNotEmpty()) {
+            sb.append("\nPERSONAL RECORDS\n")
+            for ((key, sec) in prs) {
+                sb.append(
+                    String.format(
+                        Locale.US,
+                        "%-6s %-7s %s\n",
+                        key.substringBefore(':'),
+                        key.substringAfter(':').replace('_', ' '),
+                        clock(sec),
+                    ),
+                )
+            }
+        }
+
+        val recent = Prefs.runRecords(this).takeLast(10).reversed()
+        if (recent.isNotEmpty()) {
+            sb.append("\nRECENT RUNS\n")
+            val df = java.text.SimpleDateFormat("d MMM", Locale.US)
+            for (rec in recent) {
+                sb.append(
+                    String.format(
+                        Locale.US,
+                        "%-6s %-5s %8s %7s\n",
+                        df.format(java.util.Date(rec.day * 86_400_000L)),
+                        rec.sport.take(5),
+                        distText(rec.distM),
+                        clock(rec.timeS),
+                    ),
+                )
+            }
+        }
+        if (runs == 0) {
+            sb.append("\nNo run in this period yet.\nFinish a run and it appears here.")
+        }
+        return sb.toString()
+    }
+
+    /** `recap|a=b;c=d` (or a bare key/value list) to a map. */
+    private fun fieldsOf(line: String): Map<String, String> {
+        val body = if (line.contains('|')) line.substringAfter('|') else line
+        val map = LinkedHashMap<String, String>()
+        for (part in body.split(';')) {
+            val i = part.indexOf('=')
+            if (i > 0) map[part.substring(0, i)] = part.substring(i + 1)
+        }
+        return map
     }
 
     private fun field(parent: LinearLayout, label: String, value: String): EditText {

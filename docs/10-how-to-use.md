@@ -5,9 +5,9 @@ phone: no account, no sign-in, no internet.
 
 ## 1. Install
 
-Take the APK from a build (`app/build/outputs/apk/debug/app-universal-debug.apk`)
-or from a release, copy it to the phone, and open it. Android asks to allow
-install from this source; allow it. The universal APK works on every supported
+Open the [Releases page](https://github.com/rdxhemadri/Project-Runmax/releases/latest)
+on the phone, download the **universal** APK, and open it. Android asks to allow
+installs from this source; allow it. The universal APK works on every supported
 phone (Android 7.0 and newer, arm64, armv7, x86_64).
 
 ```bash
@@ -74,7 +74,22 @@ Tap **FITNESS**. It shows, from your own data only:
 - **Best efforts** of the last run, and **power** if it was a ride.
 - **Decoupling** or **pace fade** for the last run.
 
-## 6. Make a segment
+## 6. Training log
+
+Press **LOG** under the start button. Four tabs: **WEEK**, **MONTH**, **YEAR**,
+**ALL**.
+
+- Distance, time, runs, active days, elevation, calories, Relative Effort and
+  average pace for the period.
+- Comparison with the period before.
+- Bars by day, week or month.
+- Per-sport totals, streak, best week and your personal records.
+- The last 10 runs, newest first.
+
+Set a weekly distance goal in **SETTINGS** to see progress in the week tab.
+Everything stays on the phone.
+
+## 7. Make a segment
 
 Finish a run. Open **FITNESS**, find **SEGMENTS**, press **Save last route as a
 segment**. The app keeps a thinned copy of the route (about 400 points) and names
@@ -82,7 +97,7 @@ it `Route 1`, `Route 2`, and so on. Run the same route again and the app matches
 your track against it and keeps the fastest time. There is no leaderboard: the
 comparison is with your own earlier runs.
 
-## 7. Export
+## 8. Export
 
 Every saved run writes a GPX file under
 `Android/data/ai.runmax/files/activities/` on the phone storage. Copy it into any

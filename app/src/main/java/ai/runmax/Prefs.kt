@@ -37,6 +37,8 @@ data class RunConfig(
     val hrSource: String = "",
     /** Sport key: Run, TrailRun, Ride, Swim, Hike, WeightTraining, ... */
     val sport: String = "Run",
+    /** Weekly distance goal in metres; 0 keeps the goal line off. */
+    val weekGoalMeters: Int = 0,
 )
 
 object Prefs {
@@ -45,7 +47,9 @@ object Prefs {
     private const val KEY_PRS = "prs"
     private const val KEY_SEGMENTS = "segments"
     private const val KEY_LAST_ROUTE = "last_route"
+    private const val KEY_RUNS = "runs"
     private const val MAX_SEGMENTS = 20
+    private const val MAX_RUNS = 500
     private val EFFORT_KEYS = listOf("1_km", "1_mile", "5_km", "10_km")
     private lateinit var sp: SharedPreferences
 
@@ -79,7 +83,92 @@ object Prefs {
             deltaCues = sp.getBoolean("delta_cues", d.deltaCues),
             hrSource = sp.getString("hr_source", d.hrSource) ?: d.hrSource,
             sport = sp.getString("sport", d.sport) ?: d.sport,
+            weekGoalMeters = sp.getInt("week_goal_m", d.weekGoalMeters),
         )
+    }
+
+    /**
+     * One finished run, kept as plain text so week/month/year recaps need no
+     * database. `day` is the local epoch day (days since 1970-01-01).
+     */
+    data class RunEntry(
+        val day: Long,
+        val sport: String,
+        val distM: Double,
+        val timeS: Double,
+        val elevM: Double,
+        val effort: Double,
+        val cal: Double,
+    )
+
+    fun addRunRecord(
+        context: Context,
+        sport: String,
+        distM: Double,
+        timeS: Double,
+        elevM: Double,
+        effort: Double,
+        cal: Double,
+    ) {
+        init(context)
+        if (distM <= 0.0 || timeS <= 0.0) return
+        val day = System.currentTimeMillis() / 86_400_000L
+        val clean = sport.replace('|', ' ').replace(',', ' ').replace('\t', ' ').ifBlank { "Run" }
+        val line = String.format(
+            Locale.US,
+            "%d\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f",
+            day, clean, distM, timeS, elevM, effort, cal,
+        )
+        val old = sp.getString(KEY_RUNS, "")?.lineSequence()
+            ?.filter { it.isNotBlank() }
+            ?.toList().orEmpty()
+        sp.edit().putString(KEY_RUNS, (old + line).takeLast(MAX_RUNS).joinToString("\n")).apply()
+    }
+
+    /** Saved runs, oldest first. */
+    fun runRecords(context: Context): List<RunEntry> {
+        init(context)
+        return sp.getString(KEY_RUNS, "")?.lineSequence()?.mapNotNull { line ->
+            val f = line.split('\t')
+            if (f.size < 4) return@mapNotNull null
+            val day = f[0].toLongOrNull() ?: return@mapNotNull null
+            RunEntry(
+                day = day,
+                sport = f[1],
+                distM = f[2].toDoubleOrNull() ?: 0.0,
+                timeS = f[3].toDoubleOrNull() ?: 0.0,
+                elevM = f.getOrNull(4)?.toDoubleOrNull() ?: 0.0,
+                effort = f.getOrNull(5)?.toDoubleOrNull() ?: 0.0,
+                cal = f.getOrNull(6)?.toDoubleOrNull() ?: 0.0,
+            )
+        }?.toList().orEmpty()
+    }
+
+    /**
+     * The engine's `runs:` argument: `|` separated records, `,` fields. Empty
+     * when there is no history, which the engine reads as zero runs.
+     */
+    fun runRecordsParam(context: Context): String =
+        runRecords(context).joinToString("|") { r ->
+            String.format(
+                Locale.US,
+                "%d,%s,%.0f,%.0f,%.0f,%.0f,%.0f",
+                r.day, r.sport, r.distM, r.timeS, r.elevM, r.effort, r.cal,
+            )
+        }
+
+    /** Stored personal records as `sport:distance -> seconds`, for the log. */
+    fun personalRecords(context: Context): Map<String, Double> {
+        init(context)
+        val prs = LinkedHashMap<String, Double>()
+        sp.getString(KEY_PRS, "")?.split(',')?.forEach { item ->
+            val parts = item.split('=')
+            if (parts.size == 2) {
+                val t = parts[1].toDoubleOrNull()
+                if (t != null && t > 0.0) prs[parts[0]] = t
+            }
+        }
+        return prs
     }
 
     /**
@@ -257,6 +346,7 @@ object Prefs {
             .putBoolean("delta_cues", c.deltaCues)
             .putString("hr_source", c.hrSource)
             .putString("sport", c.sport)
+            .putInt("week_goal_m", c.weekGoalMeters)
             .apply()
     }
 }

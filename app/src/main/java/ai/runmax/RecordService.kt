@@ -414,6 +414,15 @@ class RecordService : Service(), LocationListener, SensorEventListener {
         speech.speak("Run stopped.")
         // One tiny record per run powers the fitness trend; no database.
         Prefs.addRun(this, reply.summary["effort"]?.toDoubleOrNull() ?: 0.0)
+        Prefs.addRunRecord(
+            this,
+            sportKey,
+            reply.summary["dist"]?.toDoubleOrNull() ?: 0.0,
+            reply.summary["time"]?.toDoubleOrNull() ?: 0.0,
+            reply.summary["elev"]?.toDoubleOrNull() ?: 0.0,
+            reply.summary["effort"]?.toDoubleOrNull() ?: 0.0,
+            reply.summary["cal"]?.toDoubleOrNull() ?: 0.0,
+        )
         saveActivity()
         rememberRoute()
         matchSegments()

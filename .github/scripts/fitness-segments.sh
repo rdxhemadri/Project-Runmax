@@ -178,6 +178,34 @@ echo "saved route found in the list: Route 1"
 grep -qi 'No finished run yet' "$OUT/fitness-2.xml" \
   && fail 'the save button fell through to "No finished run yet"'
 
+step "6. close the dialog and open the training log"
+adb shell input keyevent 4
+sleep 2
+dump "$OUT/log-0.xml"
+read -r LOG_X LOG_Y < <(tap_point "$OUT/log-0.xml" "log") || true
+[ -n "${LOG_X:-}" ] || fail 'the main screen has no "LOG" button'
+adb shell input tap "$LOG_X" "$LOG_Y"
+sleep 3
+dump "$OUT/log-1.xml"
+adb exec-out screencap -p >"$OUT/log-1.png" || true
+
+# The week summary and the four period tabs must be drawn.
+grep -qi 'Training log' "$OUT/log-1.xml" || fail 'the training log dialog did not open'
+for want in 'Distance' 'Runs' 'WEEK' 'MONTH' 'YEAR'; do
+  grep -qi "$want" "$OUT/log-1.xml" || fail "the training log has no \"$want\""
+done
+
+# The saved run must show in the recent list, which is below the bars.
+found_recent=0
+for i in 1 2 3 4 5 6; do
+  if grep -qi 'RECENT RUNS' "$OUT/log-1.xml"; then found_recent=1; break; fi
+  echo "scroll $i: recent runs not on screen yet"
+  swipe_up
+  dump "$OUT/log-1.xml"
+done
+[ "$found_recent" = 1 ] || fail 'the training log has no "RECENT RUNS" list'
+echo "training log found: week summary, period tabs and recent runs"
+
 step "what the app stored"
 adb shell run-as "$PKG" cat shared_prefs/runmax.xml >"$OUT/prefs-after.xml" 2>/dev/null || true
 grep -o 'name="segments"[^<]*' "$OUT/prefs-after.xml" 2>/dev/null || true
@@ -185,4 +213,4 @@ adb logcat -d >"$OUT/logcat.txt" 2>&1 || true
 grep -E 'Runmax|runmax' "$OUT/logcat.txt" | tail -40 || true
 
 echo
-echo "PASS: run, save, reopen, FITNESS, SEGMENTS section, save-route button, route in the list"
+echo "PASS: run, save, reopen, FITNESS, SEGMENTS section, save-route button, route in the list, training log"

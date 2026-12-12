@@ -12,8 +12,11 @@ loud — whether to **push, hold, or ease**.
 * The analysis features other apps put behind a subscription — GAP, zones,
   Relative Effort, Fitness & Freshness, load flags, race predictions, VDOT paces
   — implemented from published sports science, offline.
-* **141 Rust tests** and **20 JUnit tests** that drive the same engine through
+* **141 Rust tests** and **24 JUnit tests** that drive the same engine through
   the real JNI bridge, including end-to-end simulations of a real 1 Hz GPS run.
+* **Week, month, year and all-time training log** with per-sport totals,
+  elevation, calories, Relative Effort, streak, best week, a weekly goal,
+  personal records, recent runs and per-kilometre splits.
 * **Segments without a server:** a finished run's route becomes a segment, and
   every later run is matched against it for a time and a best. Drawn on the
   Fitness screen and checked on a real emulator screen in CI.
@@ -128,10 +131,10 @@ was **rejected** and why (no AI summaries, no single-night "recovery score", no
 
 | Artefact | Size |
 |---|---|
-| Release APK, arm64-v8a | **475 KB** |
-| Release APK, armeabi-v7a | 374 KB |
-| Release APK, x86_64 | 537 KB |
-| Release APK, universal (all 3 ABIs) | 1.27 MB |
+| Release APK, arm64-v8a | **517 KB** |
+| Release APK, armeabi-v7a | 416 KB |
+| Release APK, x86_64 | 584 KB |
+| Release APK, universal (all 3 ABIs) | 1.34 MB |
 | Debug APK, universal | 2.5 MB |
 | Strava XAPK, for comparison | 176.4 MB |
 
@@ -149,12 +152,17 @@ cd core && cargo test
 #    through the real JNI bridge from JUnit. No phone, no emulator.
 ./gradlew testDebugUnitTest
 
-# 3. APK (needs JDK 17, Android SDK + NDK 27, Rust targets)
+# 3. Signed APK (needs JDK 17, Android SDK + NDK 27, Rust targets)
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 echo "sdk.dir=$ANDROID_HOME" > local.properties
-gradle assembleRelease   # or assembleDebug
-# app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk
+bash tools/make-keystore.sh          # once, kept outside the repo
+set -a; . "$HOME/.runmax-signing/keystore.properties"; set +a
+./gradlew assembleRelease
+# app/build/outputs/apk/release/app-universal-release.apk
 ```
+
+Release signing, the four GitHub secrets and the tag command are in
+[`docs/11-release-signing.md`](docs/11-release-signing.md).
 
 Install and on-phone checks: [`docs/08-install-and-codespaces.md`](docs/08-install-and-codespaces.md).
 Using the app day to day: [`docs/10-how-to-use.md`](docs/10-how-to-use.md).
@@ -188,15 +196,20 @@ tools/dex/            dependency-free DEX string/class reader (Python)
 
 ## Status
 
+**Download:** the signed APK is on the
+[Releases page](https://github.com/rdxhemadri/Project-Runmax/releases/latest).
+Take the `universal` file, open it on the phone and allow the install.
+
 Working: recording with GNSS filtering and auto-pause, the full coach (delta,
 six zones, adaptive target, zone discipline), 12 workouts, BLE heart-rate
 pairing, GPX/CSV export, zone models, load/readiness maths, VDOT paces, best
-efforts with PR deltas across runs, local segments, crash recovery of an
-interrupted run, and the Android build including R8 release shrinking.
+efforts with PR deltas across runs, local segments, the week/month/year training
+log, signed release APKs, crash recovery of an interrupted run, and the Android
+build including R8 release shrinking.
 
-Not yet: segment leaderboards (needs other athletes' data), barometric altitude
-wiring, release signing, localisation of cue strings, Health Connect export. See
-[`docs/09-roadmap.md`](docs/09-roadmap.md).
+Not yet: segment leaderboards (needs other athletes' data), photos and gear,
+barometric altitude wiring, localisation of cue strings, Health Connect export.
+See [`docs/09-roadmap.md`](docs/09-roadmap.md).
 
 **Verified on an emulator, not on a phone.** Two GitHub Actions jobs run the real
 APK on Android 7 (API 24) and Android 14 (API 34):

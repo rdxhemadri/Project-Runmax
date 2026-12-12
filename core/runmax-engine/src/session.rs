@@ -924,6 +924,17 @@ impl Session {
                             line.push_str(&format!("{}={:.0};", name, e.time_s));
                         }
                     }
+                    // Per-kilometre splits for the saved card. Flat because the
+                    // extras record is a `;`-separated key/value map.
+                    if !self.activity.splits.is_empty() {
+                        let parts: Vec<String> = self
+                            .activity
+                            .splits
+                            .iter()
+                            .map(|s| format!("{:.0}-{:.0}", s.distance_m, s.elapsed_s))
+                            .collect();
+                        line.push_str(&format!("splits={};", parts.join("_")));
+                    }
                     let curve = analysis::power_curve(
                         &self.activity.samples,
                         &self.sport,
@@ -1116,6 +1127,21 @@ impl Session {
                         )),
                         None => out.push_str("segmatch|found=0\n"),
                     }
+                }
+                "recap" => {
+                    // Week/month/year/all-time recap from the shell's run
+                    // records. `ref` is the device's local epoch day, so the
+                    // week starts on the athlete's Monday, not UTC's.
+                    let period = crate::recap::Period::parse(
+                        kv.get("period").copied().unwrap_or("week"),
+                    );
+                    let ref_day = i("ref").unwrap_or(0);
+                    let records = crate::recap::parse_runs(
+                        kv.get("runs").copied().unwrap_or(""),
+                    );
+                    out.push_str(
+                        &crate::recap::Recap::compute(&records, period, ref_day).encode(),
+                    );
                 }
                 "paces" => {
                     // A race result if given, else the athlete's threshold pace

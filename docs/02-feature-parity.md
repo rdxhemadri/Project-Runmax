@@ -81,6 +81,23 @@ designed, not yet coded · **no** = deliberately excluded (reason given).
 | **RPE target (Borg CR10) resolved to a pace band** | shipped | `preset_for_rpe` |
 | Voice says push / ease / hold / maintain explicitly | shipped | tiered cue text |
 
+## C2. Training log and records (Strava's "You" tab)
+
+| Feature | Runmax | Notes |
+|---|---|---|
+| Week recap | shipped | totals, active days, elevation, calories, effort, average pace, comparison with the previous week, weekly goal |
+| Month recap | shipped | same totals, week-by-week bars |
+| Year recap | shipped | month-by-month bars |
+| All-time recap | shipped | last 12 months, lifetime totals |
+| Per-sport breakdown | shipped | distance, time and run count per sport |
+| Streak and best week | shipped | consecutive days, rolling seven-day distance |
+| Personal records | shipped | 1 km, 1 mile, 5 km, 10 km per sport, kept on the phone |
+| Per-kilometre splits | shipped | on the saved card, with elevation per split in the engine |
+| Recent runs list | shipped | last 10, with date, sport, distance and time |
+| Weekly distance goal | shipped | set in Athlete setup, progress in the week recap |
+| Photos, gear, route map thumbnails | no | needs storage and a map; the GPX file is the record |
+| Year-in-review share card | next | the numbers exist; an image export does not |
+
 ## D. Social / network features
 
 | Feature | Runmax |

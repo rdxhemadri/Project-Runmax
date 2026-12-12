@@ -17,6 +17,11 @@ app/src/main/jniLibs/
 captures/
 .kotlin/
 
+# Signing material must never be committed. See docs/11-release-signing.md.
+keystore.properties
+*.jks
+*.keystore
+
 # Artefact under analysis: 176 MB, never distributed with source.
 *.xapk
 *.apks

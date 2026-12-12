@@ -18,8 +18,8 @@ android {
         applicationId = "ai.runmax"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
         // Instrumentation only: it drives the app on an emulator in CI and never
         // ships. The app itself still has no dependency.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -43,6 +43,27 @@ android {
         }
     }
 
+    // Release signing is read from the environment (CI) or from a local
+    // `runmax.keystore` Gradle property. The keystore is never committed; see
+    // docs/11-release-signing.md. Without a keystore the release build stays
+    // unsigned, which is the safe default for a pull request.
+    val releaseStore = (
+        System.getenv("RUNMAX_KEYSTORE")
+            ?: project.findProperty("runmax.keystore") as String?
+        )?.let { file(it) }
+    val releaseStoreReady = releaseStore != null && releaseStore.exists()
+
+    signingConfigs {
+        create("release") {
+            if (releaseStoreReady) {
+                storeFile = releaseStore
+                storePassword = System.getenv("RUNMAX_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("RUNMAX_KEY_ALIAS") ?: "runmax"
+                keyPassword = System.getenv("RUNMAX_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -51,6 +72,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            if (releaseStoreReady) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
             isMinifyEnabled = false
