@@ -92,6 +92,7 @@ jobs:
             ALIAS="${ANDROID_KEY_ALIAS:-runmax}"
             KEYPW="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
             echo "Using the repository signing key."
+            echo "SIGNED_WITH_SECRET=1" >> "$GITHUB_ENV"
           else
             # No secret yet: ship an installable APK with a one-off key. The
             # release notes say so, because a later build cannot update it.
@@ -102,7 +103,8 @@ jobs:
               -keyalg RSA -keysize 4096 -validity 10000 \
               -storepass "$PW" -keypass "$KEYPW" \
               -dname "CN=Runmax community build, O=Runmax, C=IN"
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: using a throwaway key."
+            echo "SIGNED_WITH_SECRET=0" >> "$GITHUB_ENV"
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: using a throwaway key. The release is NOT published."
           fi
           {
             echo "RUNMAX_KEYSTORE=$KEY"
@@ -165,7 +167,10 @@ jobs:
           one-off key. Uninstall an older Runmax before installing a newer one.
           EOF
 
+      # Only a key that can update earlier installs may publish. A throwaway
+      # key would silently break the update path for everyone.
       - name: Publish the release
+        if: env.SIGNED_WITH_SECRET == '1'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
